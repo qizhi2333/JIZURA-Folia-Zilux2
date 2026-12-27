@@ -1,0 +1,4 @@
+
+/* 原版 Folia 模式卡（无 Canvas 缩略图，改用字形卡） */
+.folia-mode.orig-mode { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 64px; }
+.folia-mode .folia-orig-glyph { font-size: 18px; font-weight: 700; color: #f5b544; letter-spacing: .04em; }

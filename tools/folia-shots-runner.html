@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>folia shots</title>
+<style>html,body{margin:0;background:#000}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="cv" width="1280" height="720"></canvas>
+<script src="../core/mp4-muxer.js"></script>
+<script src="../core/engine.js"></script>
+<script src="../core/folia.js"></script>
+<script src="../core/folia/motion.js"></script>
+<script src="../core/folia/background.js"></script>
+<script src="../core/folia/modes/sonnet.js"></script>
+<script src="../core/folia/modes/tempera.js"></script>
+<script src="../core/folia/modes/lumiere.js"></script>
+<script src="../core/folia/modes/hanabi.js"></script>
+<script src="../core/folia/modes/pendolo.js"></script>
+<script src="../core/folia/modes/diorama.js"></script>
+<script src="../core/folia/modes/partita.js"></script>
+<script src="../core/folia/modes/cadenza.js"></script>
+<script src="../core/folia/modes/cappella.js"></script>
+<script src="../core/folia/modes/claddagh.js"></script>
+<script src="../core/folia/modes/fume.js"></script>
+<script src="../core/folia/modes/monet.js"></script>
+<script src="../core/folia/modes/classic.js"></script>
+<script src="../core/folia/modes/still.js"></script>
+<script src="../core/folia/modes/tilt.js"></script>
+<script src="../core/folia/modes/cinerama.js"></script>
+<script src="../core/folia/modes/jump.js"></script>
+<script src="../core/folia/modes/miside.js"></script>
+<script src="../core/folia/modes/vinyl.js"></script>
+<script src="../core/folia/modes/rings.js"></script>
+<script>
+window.__shot = function (id, tOffset) {
+  const J = window.J;
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const R = new J.Renderer();
+  const base = J.defaultProject();
+  base.lyrics = ['[00:00.60]夜明けの色を覚えてる', '[00:04.20]ほどけた声が遠くで鳴った', '[00:08.00]ねえ、まだ間に合うかな'].join(String.fromCharCode(10));
+  base.title = 'FOLIA'; base.artist = 'K0wAret'; base.aspect = '16:9';
+  const def = J.FOLIA.MODES[id];
+  const pal = (def.palettes && def.palettes[0]) || 'nocturne';
+  const proj = Object.assign({}, base, {
+    mode: 'folia', foliaMode: id, foliaSeed: 20261025,
+    foliaParams: J.FOLIA.defaultParams(id), foliaPalette: pal,
+  });
+  const plan = J.plan(proj, null);
+  J.FOLIA.attach(plan, proj);
+  const l0 = plan.lines[0];
+  const t = l0.start + (tOffset == null ? 1.0 : tOffset);
+  const opts = { scale: cv.width / plan.W, fast: false };
+  R.frame(ctx, plan, t, opts);
+  const img = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < img.length; i += 13) { h ^= img[i]; h = Math.imul(h, 16777619) >>> 0; }
+  const png = cv.toDataURL('image/png');
+  /* t+0.8s 再渲染，比较像素差（真实渲染里的动画证据） */
+  R.frame(ctx, plan, t + 0.8, opts);
+  const img2 = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  let diff = 0;
+  for (let i = 0; i < img.length; i += 4 * 29) {
+    if (Math.abs(img[i] - img2[i]) + Math.abs(img[i + 1] - img2[i + 1]) + Math.abs(img[i + 2] - img2[i + 2]) > 18) diff++;
+  }
+  /* 回到 t 再渲染一次验证像素确定性 */
+  R.frame(ctx, plan, t, opts);
+  const img3 = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  let h3 = 2166136261 >>> 0;
+  for (let i = 0; i < img3.length; i += 13) { h3 ^= img3[i]; h3 = Math.imul(h3, 16777619) >>> 0; }
+  return {
+    id, name: def.name, palette: pal, t: +t.toFixed(3),
+    hash: (h >>> 0).toString(16), hash2: (h3 >>> 0).toString(16),
+    deterministic: h === h3, diffSamples: diff, png,
+  };
+};
+window.__ready = true;
+</script>
+</body>
+</html>
+

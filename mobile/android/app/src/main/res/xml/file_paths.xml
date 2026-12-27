@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  android/app/src/main/res/xml/file_paths.xml —— FileProvider 路径白名单（T05）
+  ===========================================================================
+  对应「保存三级」的第 ③ 级：分享面板。移动端把导出结果先写到应用私有缓存 /
+  文件目录，再经 FileProvider 生成 content:// URI 交给系统分享（Android 7+ 起
+  禁止 file:// 直传，必须走 FileProvider）。
+
+  路径说明（按移动端实际写入位置）：
+    · cache-path          → getCacheDir()，导出中间产物与临时 MP4/PNG
+    · files-path          → getFilesDir()，项目 JSON / LRC 等小文件
+    · external-cache-path → getExternalCacheDir()，大文件流式写的落点
+    · external-files-path → getExternalFilesDir()，SAF 前的暂存
+    · external-path       → 外部存储根（≤28 兼容：旧版直接写相册的兜底）
+
+  ★ 安全：只暴露上述应用自有目录，不暴露整个外部存储（`external-path path="."`
+    仅在 ≤28 需要，且由运行时权限收紧）。对应清单中的 authorities 为
+    `${applicationId}.fileprovider`。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 应用私有缓存：导出中间产物 / 临时文件（最常用） -->
+    <cache-path name="jz_cache" path="." />
+    <!-- 应用私有文件目录：项目 JSON、LRC 等 -->
+    <files-path name="jz_files" path="." />
+    <!-- 外部缓存：大文件流式写的落点 -->
+    <external-cache-path name="jz_ext_cache" path="." />
+    <!-- 外部私有文件目录：SAF 落盘前暂存 -->
+    <external-files-path name="jz_ext_files" path="." />
+    <!-- ≤28 兼容：旧版直接写公共外部存储的兜底路径 -->
+    <external-path name="jz_external" path="." />
+</paths>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JIZURA — 时间轴</title>
+<!-- 独立时间轴窗口：不加载引擎，只靠主窗口推来的快照（jz:tl-state）绘制。
+     操作经 jz:tl-action 回传主窗口执行。样式用 theme.css 变量，深浅主题自动跟随。 -->
+<script>
+(function(){try{var v=localStorage.getItem('jizura.theme');document.documentElement.setAttribute('data-theme',v==='light'||v==='dark'?v:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();
+</script>
+<link rel="stylesheet" href="../../core/tokens.css">
+<link rel="stylesheet" href="./theme.css">
+<style>
+  html, body { height: 100%; margin: 0; background: var(--jz-s0); color: var(--jz-tx); overflow: hidden;
+    font-family: var(--ui); font-size: 13px; }
+  #tlPanel { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  #tlPanelBar {
+    display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; user-select: none;
+    background: var(--jz-s2); border-bottom: 1px solid var(--jz-line);
+  }
+  #tlPanelBar strong { font-size: 12px; letter-spacing: 0.04em; color: var(--jz-tx); }
+  #tlPanelBar .muted { font-size: 11px; color: var(--jz-tx3); margin-left: 4px; }
+  #tlPanelBar .spacer { flex: 1; }
+  #tlPanelBar button {
+    padding: 5px 11px; font-size: 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--jz-line2); background: transparent; color: var(--jz-tx2);
+    transition: background .12s ease, color .12s ease;
+  }
+  #tlPanelBar button:hover { background: var(--jz-s3); color: var(--jz-tx); }
+  #tlPanelCanvas { flex: 1; min-height: 0; width: 100%; touch-action: none; display: block; }
+</style>
+</head>
+<body>
+<script>window.JZ_TIMELINE_WINDOW = true;</script>
+<script src="./theme.js"></script>
+<div id="tlPanel">
+  <div id="tlPanelBar">
+    <strong>时间轴</strong>
+    <span class="muted">双击空白插入间奏 · 拖片段改时间 · 拖右端改时长</span>
+    <span class="spacer"></span>
+    <button type="button" id="tlPanelAddIl" title="在播放头处插入 4 秒间奏">＋ 间奏</button>
+    <button type="button" id="tlPanelDelIl" title="删除选中的间奏（Delete）">删除</button>
+    <button type="button" id="tlPanelZoomIn">＋</button>
+    <button type="button" id="tlPanelZoomOut">−</button>
+    <button type="button" id="tlPanelFit">全曲</button>
+    <button type="button" id="tlPanelReset" title="把这个窗口放回主窗口右侧（拖到屏幕外找不到时用这个）">复位</button>
+    <button type="button" id="tlPanelClose" title="隐藏时间轴窗口（主窗口的「时间轴面板」按钮可重新打开）">✕</button>
+  </div>
+  <canvas id="tlPanelCanvas"></canvas>
+</div>
+<script src="./timeline-panel.js"></script>
+</body>
+</html>

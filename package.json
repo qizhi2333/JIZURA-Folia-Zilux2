@@ -1,0 +1,52 @@
+{
+  "name": "jizura-desktop-mobile",
+  "private": true,
+  "version": "2.2.4",
+  "description": "JIZURA 双端封装（Windows 桌面 Electron + 安卓 Capacitor），共享 core/ 引擎与控制器",
+  "type": "module",
+  "engines": {
+    "node": ">=18.18",
+    "npm": ">=9"
+  },
+  "workspaces": [
+    "desktop",
+    "mobile"
+  ],
+  "scripts": {
+    "extract": "node tools/extract-engine.mjs",
+    "verify": "node tools/verify-parity.mjs",
+    "smoke": "node tools/smoke-load.mjs",
+    "selfcheck:t04": "node tools/t04-selfcheck.mjs",
+    "selfcheck:t04b": "node tools/t04b-entries-check.mjs",
+    "parity": "node tools/parity-check.mjs",
+    "qa:mobile": "node tools/qa-mobile.mjs",
+    "qa:export-diag": "node tools/qa-export-diag.mjs",
+    "check": "npm run extract && npm run verify && npm run smoke",
+    "dev": "node scripts/dev.mjs",
+    "desktop": "node scripts/run-electron.mjs",
+    "desktop:file": "node scripts/run-electron.mjs -- --file-protocol",
+    "smoke:desktop": "node scripts/run-electron.mjs -- --smoke-export",
+    "smoke:desktop:file": "node scripts/run-electron.mjs -- --smoke-export --file-protocol",
+    "repro:desktop": "node scripts/run-electron.mjs -- --repro",
+    "build:desktop": "node scripts/build-desktop.mjs",
+    "setup:android": "node scripts/setup-android.mjs",
+    "build:android": "node scripts/build-android-embedded.mjs",
+    "build:android:gradlew": "node scripts/build-android.mjs",
+    "patch:jdk": "node scripts/patch-jdk-selector.mjs",
+    "build:android:embedded": "node scripts/build-android-embedded.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "cross-env": "^7.0.3",
+    "electron-builder": "26.15.3",
+    "execa": "^8.0.1",
+    "extract-zip": "^2.0.1",
+    "fs-extra": "^11.2.0",
+    "tar": "^7.4.3"
+  },
+  "dependencies": {
+    "@neteasecloudmusicapienhanced/api": "4.41.1",
+    "@yakult-green-tea/qq-music-api": "3.3.3",
+    "kugoumusicapi": "https://github.com/MakcRe/KuGouMusicApi/archive/refs/tags/v1.6.0.tar.gz"
+  }
+}

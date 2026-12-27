@@ -1,0 +1,56 @@
+name: Build & Release (Manual Cloud Test)
+
+# 默认只在 GitHub Actions 页面手动触发，不在 push tag 时自动运行，
+# 避免云端缺少本地大型二进制组件而产出与本地不一致的安装包或覆盖 Release。
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "备注标签（例如 v2.2.4，仅作记录）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+
+      - name: Unit selfchecks
+        run: |
+          node tools/nt-core-test.mjs
+          node tools/nt-bridge-test.mjs
+
+      - name: Prepare ASR runtime dir (ffmpeg only on CI)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .build-tools/asr | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "$env:RUNNER_TEMP/ffmpeg.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP/ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP/ffmpeg" -Force
+          Copy-Item (Get-ChildItem "$env:RUNNER_TEMP/ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName .build-tools/asr/ffmpeg.exe
+
+      - name: Build Electron NSIS installer + latest.yml
+        run: node scripts/build-desktop.mjs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload build artifacts to Actions (does not overwrite Releases)
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml

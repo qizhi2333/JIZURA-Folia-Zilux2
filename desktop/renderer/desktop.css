@@ -1,0 +1,289 @@
+/* ============================================================================
+ * desktop/renderer/desktop.css — 桌面壳补充样式（T02）
+ * ----------------------------------------------------------------------------
+ * 只做三件事，绝不覆盖 core/tokens.css 的设计语言：
+ *   1. 底部 22px 状态栏 + 长任务遮罩
+ *   2. 为状态栏让出高度（#app 高度 = 100% - 22px）
+ *   3. 三列布局在 1280×760 最小窗口下的回归（滚动条不吞列）
+ * ========================================================================== */
+
+:root {
+  --jz-status-h: 22px;
+}
+
+/* ---------- 为状态栏让位 ---------- */
+html, body { height: 100%; }
+body { padding-bottom: var(--jz-status-h); box-sizing: border-box; }
+#app { height: 100%; min-height: 0; }
+/* 三列工作区：中间舞台弹性，左右列各自滚动 */
+#app > .work { height: calc(100% - var(--jz-status-h)); min-height: 0; }
+#app .col { min-height: 0; overflow: auto; }
+/* 固定三列布局：中间栏自身滚动，滚动内容底部为状态栏留出空间，
+   滚到底时 #timeline 之后的 .cutinfo 完整露出，不被 .jz-status 盖住。
+   断点与 core/tokens.css 的 fixed 布局一致；窄窗整页滚动时 body 的
+   padding-bottom 已让位，不再叠加，避免双重留白。 */
+@media (min-width: 1181px) and (min-height: 620px) {
+  html.fixed-ok .col-stage { padding-bottom: calc(var(--jz-status-h) + 14px); }
+}
+
+/* ---------- 底部状态栏 ---------- */
+.jz-status {
+  position: fixed; left: 0; right: 0; bottom: 0;
+  height: var(--jz-status-h); line-height: var(--jz-status-h);
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 10px;
+  background: var(--panel, #14161b);
+  color: var(--muted, #8a93a6);
+  border-top: 1px solid var(--line2, rgba(255, 255, 255, .08));
+  font-family: var(--mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
+  font-size: 11px;
+  user-select: none;
+  z-index: 9000;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.jz-stat { flex: 0 0 auto; }
+.jz-stat.jz-sep { opacity: .5; }
+.jz-smoke { margin-left: auto; color: var(--amber, #f5b544); flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.jz-status .jz-sep { color: var(--muted, #8a93a6); }
+
+/* 写入模式着色：流式=青，内存=琥珀（一眼可辨） */
+html[data-jz-write="stream"] #jzStatWrite { color: var(--cyan, #4fd1c5); }
+html[data-jz-write="memory"] #jzStatWrite { color: var(--amber, #f5b544); }
+
+/* ---------- 长任务遮罩（onBusy） ---------- */
+.jz-busy {
+  position: fixed; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .45);
+  color: #fff; font-size: 15px; letter-spacing: .04em;
+  z-index: 9500;
+  backdrop-filter: blur(1.5px);
+}
+.jz-busy[hidden] { display: none; }
+
+/* ---------- 桌面：菜单栏/自定义标题区不遮挡 ---------- */
+/* 原版 .bar 在窄窗会换行；给一个最小宽度并允许横向滚动，避免布局塌陷 */
+@media (max-width: 1280px) {
+  #app .bar { flex-wrap: nowrap; overflow-x: auto; }
+}
+/* ===========================================================================
+ * Folia 面板（桌面）
+ * ======================================================================== */
+
+.folia-panel {
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.folia-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.folia-head h3 {
+  margin: 0;
+}
+.folia-mode-seg {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.folia-mode-seg button {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.folia-mode-seg button[aria-pressed='true'] {
+  border-color: #e8b04b;
+  background: rgba(232, 176, 75, 0.14);
+  color: #f0d49a;
+}
+.folia-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.folia-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.folia-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.folia-mode canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 5px;
+  display: block;
+}
+.folia-mode span {
+  font-size: 11px;
+  padding: 0 2px 2px;
+}
+.folia-mode[aria-pressed='true'] {
+  border-color: #e8b04b;
+  box-shadow: 0 0 0 1px rgba(232, 176, 75, 0.35);
+}
+.folia-palettes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.folia-pal {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.folia-pal i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: block;
+}
+.folia-pal[aria-pressed='true'] {
+  border-color: #e8b04b;
+}
+.folia-params {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.folia-param {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 34px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.folia-param b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  opacity: 0.7;
+}
+.folia-seed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 11px;
+}
+.folia-seed input {
+  width: 110px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   ASR 内联面板（不使用 window.prompt / confirm）
+   ============================================================ */
+.asr-panel {
+  margin: 10px 0 2px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+}
+.asr-panel__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.asr-panel__head .muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asr-panel__langs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.asr-lang {
+  padding: 5px 10px;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.asr-lang[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.asr-progress__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.asr-progress__meta span:first-child {
+  color: var(--text);
+}
+.asr-progress__bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+.asr-progress__bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), #ffd166);
+  transition: width 180ms ease;
+}
+.asr-panel__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.asr-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius: var(--r);
+  color: var(--muted);
+  font-size: 12px;
+}
+.asr-confirm > span { flex: 1 1 240px; color: var(--text); }

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover：启用 env(safe-area-inset-*) 安全区（刘海/挖孔/手势条） -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#17171a" />
+    <!-- 主题在首帧前确定：写入 data-theme 与 theme-color，避免闪色（须在 meta 之后） -->
+    <script>
+      (function () {
+        try {
+          var v = localStorage.getItem('jizura.theme');
+          var mode =
+            v === 'light' || v === 'dark'
+              ? v
+              : window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+          document.documentElement.setAttribute('data-theme', mode);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', mode === 'light' ? '#f3f2f0' : '#17171a');
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      })();
+    </script>
+    <title>JIZURA</title>
+
+    <!--
+      ★★ 硬约束（见 docs/HOST-BRIDGE.md §0.2）：core/ 三文件必须作为**经典 <script>**加载，
+      绝不能当 ESM 打包 —— 否则顶层 `var Mp4Muxer` 不会挂到 window，引擎会 undefined。
+      加载顺序：mp4-muxer → engine → host → app（host 必须在 app 之前，app.js 依赖 window.JIZURA_HOST）。
+      这些文件由 vite.config.ts 的 serveCore 插件映射到仓库 core/，构建期拷入 dist/core/。
+    -->
+    <script src="/core/mp4-muxer.js"></script>
+    <script src="/core/engine.js"></script>
+    <script src="/core/folia.js"></script>
+    <script src="/core/zilux2.js"></script>
+    <script src="/core/folia/motion.js"></script>
+    <script src="/core/folia/background.js"></script>
+    <script src="/core/custom-bg.js"></script>
+    <script src="/core/edit-ext.js"></script>
+    <!-- Folia 15 个模式（经典脚本，顺序无关；folia.js 已先定义 window.J.FOLIA） -->
+    <script src="/core/folia/modes/sonnet.js"></script>
+    <script src="/core/folia/modes/tempera.js"></script>
+    <script src="/core/folia/modes/lumiere.js"></script>
+    <script src="/core/folia/modes/hanabi.js"></script>
+    <script src="/core/folia/modes/pendolo.js"></script>
+    <script src="/core/folia/modes/diorama.js"></script>
+    <script src="/core/folia/modes/partita.js"></script>
+    <script src="/core/folia/modes/cadenza.js"></script>
+    <script src="/core/folia/modes/cappella.js"></script>
+    <script src="/core/folia/modes/claddagh.js"></script>
+    <script src="/core/folia/modes/fume.js"></script>
+    <script src="/core/folia/modes/monet.js"></script>
+    <script src="/core/folia/modes/classic.js"></script>
+    <script src="/core/folia/modes/still.js"></script>
+    <script src="/core/folia/modes/tilt.js"></script>
+    <script src="/core/folia/modes/cinerama.js"></script>
+    <script src="/core/folia/modes/jump.js"></script>
+    <script src="/core/folia/modes/miside.js"></script>
+    <script src="/core/folia/modes/vinyl.js"></script>
+    <script src="/core/folia/modes/rings.js"></script>
+    <script src="/core/host.js"></script>
+    <script src="/core/app.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- 壳代码（ESM，Vite 处理）。经典脚本在 <head> 同步执行，故此刻 window.JIZURA_APP 已就绪。 -->
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

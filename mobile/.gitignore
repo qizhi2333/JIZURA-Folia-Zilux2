@@ -1,0 +1,5 @@
+# 构建期从仓库 core/ 拷贝而来（非源码，勿提交）
+public/core/
+dist/
+node_modules/
+*.tsbuildinfo

@@ -1,0 +1,197 @@
+/* ============================================================================
+ * desktop/renderer/timeline2.css — 新一代时间轴（剪映/PR 风格）底部主面板
+ * 替换原 #timeline / #tlPanel 浮窗。命名空间 #ntPanel 前缀，不污染旧样式。
+ * ========================================================================== */
+#ntDock {
+  position: fixed; left: 0; right: 0; bottom: var(--jz-status-h, 22px);
+  height: var(--nt-h, 330px); min-height: 160px; max-height: 72vh;
+  z-index: 8000; display: flex; flex-direction: column;
+  background: #17191e; color: #e6e3dc;
+  border-top: 1px solid rgba(255,255,255,.14);
+  box-shadow: 0 -10px 34px rgba(0,0,0,.45);
+  font-family: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 12px;
+  user-select: none;
+}
+#ntDock[hidden] { display: none; }
+#ntResize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 3; }
+#ntResize::after { content: ''; position: absolute; left: 50%; top: 3px; width: 46px; height: 3px; margin-left: -23px; border-radius: 2px; background: rgba(255,255,255,.22); }
+
+/* 顶部工具栏 */
+#ntBar { display: flex; align-items: center; gap: 4px; padding: 5px 8px; background: #1d2027; border-bottom: 1px solid rgba(255,255,255,.08); flex: 0 0 auto; }
+#ntBar .nt-title { font-weight: 600; letter-spacing: .04em; color: #f1ede4; margin-right: 6px; white-space: nowrap; }
+#ntBar .nt-sep { width: 1px; height: 18px; background: rgba(255,255,255,.12); margin: 0 4px; flex: 0 0 auto; }
+#ntBar button.nt-btn { border: 1px solid transparent; background: transparent; color: #d7d3ca; border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; height: 26px; display: inline-flex; align-items: center; gap: 4px; }
+#ntBar button.nt-btn:hover:not(:disabled) { background: rgba(255,255,255,.09); }
+#ntBar button.nt-btn:disabled { opacity: .35; cursor: default; }
+#ntBar button.nt-btn.on { background: rgba(245,181,68,.18); color: #f5b544; border-color: rgba(245,181,68,.35); }
+#ntBar button.nt-btn.accent { background: #f5b544; color: #1a1409; font-weight: 600; }
+#ntBar button.nt-btn.accent:hover:not(:disabled) { background: #ffc860; }
+#ntBar button.nt-btn.danger:hover:not(:disabled) { background: rgba(255,90,90,.18); color: #ff9a9a; }
+#ntBar .nt-spacer { flex: 1 1 auto; }
+#ntBar .nt-time { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #f5b544; min-width: 62px; text-align: right; }
+#ntBar .nt-zoom { display: flex; align-items: center; gap: 4px; }
+#ntBar .nt-zoom input { width: 92px; accent-color: #f5b544; }
+
+/* 主体：时间轴区域 + 右侧检查器 */
+#ntMain { flex: 1 1 auto; display: flex; min-height: 0; }
+#ntTrackArea { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; position: relative; }
+#ntHeaders { flex: 0 0 150px; background: #1a1d23; border-right: 1px solid rgba(255,255,255,.08); overflow: hidden; display: flex; flex-direction: column; }
+#ntHeaders .nt-head-top { height: 28px; flex: 0 0 auto; border-bottom: 1px solid rgba(255,255,255,.07); display: flex; align-items: center; padding: 0 8px; font-size: 10px; color: #8d93a1; letter-spacing: .05em; justify-content: space-between; }
+#ntHeaders .nt-head-top button { font-size: 10px; border: 1px solid rgba(255,255,255,.16); background: transparent; color: #cfcbc2; border-radius: 4px; padding: 1px 5px; cursor: pointer; }
+#ntHeaders .nt-head-top button:hover { background: rgba(255,255,255,.1); }
+#ntHeadScroll { flex: 1 1 auto; overflow: hidden; position: relative; }
+#ntHeadList { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+.nt-track-head { display: flex; align-items: center; gap: 5px; padding: 0 6px 0 8px; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.06); border-left: 3px solid transparent; }
+.nt-track-head .nt-tname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #e6e3dc; cursor: text; }
+.nt-track-head .nt-kind { font-size: 9px; padding: 1px 4px; border-radius: 3px; color: #1a1a1a; font-weight: 600; flex: 0 0 auto; }
+.nt-track-head button.nt-mini { width: 20px; height: 20px; padding: 0; border: none; background: transparent; color: #8d93a1; cursor: pointer; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex: 0 0 auto; }
+.nt-track-head button.nt-mini:hover { background: rgba(255,255,255,.1); color: #fff; }
+.nt-track-head button.nt-mini.on { color: #f5b544; }
+.nt-track-head.audio { border-left-color: #3f8fb5; }
+.nt-track-head.preset { border-left-color: #d08a3e; }
+.nt-track-head.lyric { border-left-color: #58b07a; }
+.nt-track-head.overlay { border-left-color: #a07ad0; }
+.nt-track-head.effect { border-left-color: #d0608a; }
+
+#ntStage { flex: 1 1 auto; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #14161b; }
+#ntRuler { position: absolute; left: 0; right: 0; top: 0; height: 28px; z-index: 4; cursor: pointer; background: #1a1d23; border-bottom: 1px solid rgba(255,255,255,.09); }
+#ntRuler canvas { width: 100%; height: 100%; display: block; }
+#ntLanesViewport { position: absolute; left: 0; right: 0; top: 28px; bottom: 12px; overflow: auto; scrollbar-width: thin; scrollbar-color: #3a3f4b transparent; }
+#ntLanesViewport::-webkit-scrollbar { height: 10px; width: 10px; }
+#ntLanesViewport::-webkit-scrollbar-thumb { background: #3a3f4b; border-radius: 5px; }
+#ntLanesViewport::-webkit-scrollbar-track { background: transparent; }
+#ntLanes { position: relative; min-width: 100%; }
+.nt-lane { position: absolute; left: 0; right: 0; box-sizing: border-box; border-bottom: 1px solid rgba(255,255,255,.05); }
+.nt-lane.hidden-track { opacity: .22; }
+.nt-lane.locked-track { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.03) 0 6px, transparent 6px 12px); }
+.nt-lane canvas.nt-lane-wave { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+.nt-lane.muted-track { opacity: .55; }
+.nt-clip { position: absolute; top: 4px; bottom: 4px; box-sizing: border-box; border-radius: 5px; overflow: hidden; cursor: grab; border: 1px solid rgba(255,255,255,.18); display: flex; align-items: center; }
+.nt-clip:hover { filter: brightness(1.1); }
+.nt-clip.selected { outline: 2px solid #f5b544; outline-offset: 0; z-index: 3; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 3px 10px rgba(0,0,0,.4); }
+.nt-clip.locked { cursor: not-allowed; }
+.nt-clip.kind-audio { background: linear-gradient(180deg, rgba(63,143,181,.55), rgba(63,143,181,.32)); }
+.nt-clip.kind-lyric { background: linear-gradient(180deg, rgba(88,176,122,.62), rgba(88,176,122,.36)); }
+.nt-clip.kind-preset { background: linear-gradient(180deg, rgba(208,138,62,.6), rgba(208,138,62,.34)); }
+.nt-clip.kind-overlay { background: linear-gradient(180deg, rgba(160,122,208,.6), rgba(160,122,208,.34)); }
+.nt-clip.kind-effect { background: linear-gradient(180deg, rgba(208,96,138,.6), rgba(208,96,138,.34)); }
+.nt-clip .nt-clip-label { position: relative; z-index: 2; padding: 0 8px; font-size: 11px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; text-shadow: 0 1px 2px rgba(0,0,0,.6); flex: 1 1 auto; min-width: 0; }
+.nt-clip .nt-clip-label small { opacity: .75; margin-left: 4px; font-size: 10px; }
+.nt-clip .nt-clip-pv { display: inline-block; margin-left: 6px; padding: 0 4px; border-radius: 3px; background: rgba(0,0,0,.35); color: #ffd27a; font-size: 10px; vertical-align: 1px; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-clip .nt-clip-ico { position: relative; z-index: 2; padding-left: 6px; font-size: 11px; opacity: .85; pointer-events: none; flex: 0 0 auto; }
+.nt-clip .nt-handle { position: absolute; top: 0; bottom: 0; width: 7px; z-index: 4; cursor: ew-resize; }
+.nt-clip .nt-handle.l { left: 0; } .nt-clip .nt-handle.r { right: 0; }
+.nt-clip .nt-handle:hover { background: rgba(255,255,255,.25); }
+.nt-clip[data-edge-hover] .nt-handle { background: rgba(245,181,68,.4); }
+.nt-clip .nt-lock-badge { position: absolute; right: 4px; top: 2px; font-size: 9px; opacity: .9; z-index: 5; pointer-events: none; }
+.nt-playhead { position: absolute; top: 0; bottom: 0; width: 0; z-index: 6; pointer-events: none; }
+.nt-playhead::before { content: ''; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: #f5b544; box-shadow: 0 0 6px rgba(245,181,68,.7); }
+.nt-playhead .nt-playhead-cap { position: absolute; top: 0; left: -7px; width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-top: 10px solid #f5b544; }
+#ntRulerPlayhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #f5b544; z-index: 5; pointer-events: none; }
+#ntMarquee { position: absolute; border: 1px solid #f5b544; background: rgba(245,181,68,.15); z-index: 8; pointer-events: none; display: none; }
+#ntGuide { position: absolute; top: 0; bottom: 0; width: 1px; background: #ff5c5c; z-index: 7; pointer-events: none; display: none; }
+#ntEmpty { position: absolute; left: 50%; top: 55%; transform: translate(-50%, -50%); color: #8d93a1; font-size: 12px; text-align: center; pointer-events: none; line-height: 1.8; }
+#ntEmpty b { color: #d7d3ca; font-weight: 600; }
+
+/* 右侧检查器 */
+#ntInspector { flex: 0 0 236px; background: #1a1d23; border-left: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+#ntInspector[data-empty="1"] .nt-insp-body { display: none; }
+#ntInspector .nt-insp-head { height: 28px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 0 9px; border-bottom: 1px solid rgba(255,255,255,.07); font-size: 11px; color: #f1ede4; letter-spacing: .04em; }
+#ntInspector .nt-insp-head button { width: 20px; height: 20px; border: none; background: transparent; color: #8d93a1; cursor: pointer; border-radius: 4px; }
+#ntInspector .nt-insp-head button:hover { background: rgba(255,255,255,.1); color: #fff; }
+#ntInspector .nt-insp-body { flex: 1 1 auto; overflow-y: auto; padding: 8px 10px 12px; scrollbar-width: thin; }
+#ntInspector .nt-insp-empty { padding: 14px 10px; color: #8d93a1; font-size: 11px; line-height: 1.8; }
+#ntInspector[data-empty="1"] .nt-insp-empty { display: block; }
+#ntInspector:not([data-empty="1"]) .nt-insp-empty { display: none; }
+.nt-field { display: flex; align-items: center; gap: 6px; margin: 5px 0; font-size: 11px; color: #b9b6ae; }
+.nt-field > span { flex: 0 0 62px; color: #8d93a1; white-space: nowrap; }
+.nt-field input[type=text], .nt-field input[type=number], .nt-field select, .nt-field textarea {
+  flex: 1 1 auto; min-width: 0; background: #12141a; color: #e6e3dc; border: 1px solid rgba(255,255,255,.14); border-radius: 4px; padding: 3px 6px; font-size: 11px; font-family: inherit;
+}
+.nt-field input[type=number] { font-family: ui-monospace, Consolas, monospace; }
+.nt-field input[type=range] { flex: 1 1 auto; min-width: 0; accent-color: #f5b544; height: 14px; }
+.nt-field textarea { resize: vertical; min-height: 46px; line-height: 1.45; }
+.nt-field .nt-val { flex: 0 0 44px; text-align: right; font-family: ui-monospace, Consolas, monospace; color: #e6e3dc; }
+.nt-section-title { font-size: 10px; color: #8d93a1; letter-spacing: .08em; margin: 10px 0 4px; padding-bottom: 3px; border-bottom: 1px solid rgba(255,255,255,.07); text-transform: uppercase; }
+.nt-insp-btns { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
+.nt-insp-btns button { flex: 1 1 auto; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.04); color: #e6e3dc; border-radius: 5px; padding: 4px 8px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.nt-insp-btns button:hover { background: rgba(255,255,255,.1); }
+.nt-insp-btns button.accent { background: #f5b544; color: #1a1409; border-color: #f5b544; font-weight: 600; }
+.nt-insp-btns button.danger:hover { background: rgba(255,90,90,.2); color: #ff9a9a; }
+.nt-lockrow { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 2px; }
+.nt-lockrow label { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: #b9b6ae; background: rgba(255,255,255,.05); padding: 2px 5px; border-radius: 4px; cursor: pointer; }
+.nt-lockrow input { accent-color: #f5b544; margin: 0; }
+.nt-multi-hint { color: #f5b544; font-size: 11px; margin: 3px 0 6px; }
+.nt-insp-section { margin-top: 8px; }
+
+/* 被新时间轴“占据”后，旧时间轴不再显示 */
+#timeline, .tl-bar, #cutinfo, .cutinfo, #cutPick, #tlPanel { display: none !important; }
+/* 主工作区底部为时间轴留位（JS 写 --nt-dock-h） */
+html.nt-dock-on #app { height: calc(100% - var(--nt-dock-h, 0px)) !important; min-height: 0; }
+html.nt-dock-on #app > .work { height: 100% !important; padding-bottom: 0 !important; box-sizing: border-box; }
+html.nt-dock-on .col-stage { padding-bottom: 10px !important; }
+#btnTimelinePanel.nt-hidden-old { display: none !important; }
+
+/* 窄屏：检查器收进抽屉（简单：变窄） */
+@media (max-width: 1000px) {
+  #ntHeaders { flex-basis: 110px; }
+  #ntInspector { flex-basis: 196px; }
+}
+@media (max-width: 760px) {
+  #ntInspector { display: none; }
+}
+
+/* ---- 旧版左侧“行与镜头”默认折叠（新时间轴 + 检查器取代；可一键展开） ---- */
+.sec.nt-legacy-collapsed > *:not(.sec-h) { display: none !important; }
+.sec.nt-legacy-collapsed .sec-h { display: flex !important; flex-wrap: wrap; }
+.sec:not(.nt-legacy-collapsed)[data-nt-legacy] { flex: 0 0 auto; }
+.sec:not(.nt-legacy-collapsed)[data-nt-legacy] #lineList { display: grid !important; min-height: 120px; max-height: 46vh; overflow-y: auto; }
+.sec.nt-legacy-collapsed #lineList { display: none !important; }
+.sec.nt-legacy-collapsed { padding: 8px 16px; gap: 6px; }
+.sec.nt-legacy-collapsed .sec-h { opacity: .7; }
+#btnNtLegacyLines { margin-right: auto; }
+#ntDock.nt-pip-window #ntResize { display: none; }
+/* ---- 音频入口移到歌词面板上方 ---- */
+#audioEntry { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line, rgba(255,255,255,.1)); border-radius: 6px; background: rgba(255,255,255,.025); }
+#audioEntry .audio-name { margin: 0; }
+#audioEntry .row { margin: 0; }
+
+/* ---- 预览浮动按钮条 ---- */
+.preview-dock { display: flex; justify-content: flex-end; gap: 6px; margin: -4px 0 0; }
+#btnFloatPreview.on { border-color: #f5b544; color: #f5b544; }
+
+/* ---- 浮动时间轴窗口（Document PiP） ---- */
+.nt-pip-window #ntDockBtn { display: inline-flex !important; }
+#ntDock .nt-pip-anchor { display: none; }
+#ntDock.nt-pip-window .nt-pip-anchor { display: inline-flex !important; }
+
+
+/* ---- 浮动窗口打开时：隐藏主窗口原位部件 ---- */
+#ntDock.nt-floated-out { display: none !important; }
+html.nt-tl-floating #ntReopen { display: none !important; }
+/* 浮动预览时：原预览默认隐藏（收起为紧凑提示卡，主窗口与浮窗均可一键重新打开）。
+   若用户点「重新打开原预览」，加 .nt-preview-keep-open 让主预览同时可见；此时浮窗继续渲染/镜像，互不干扰。 */
+#viewport.nt-preview-floated-out:not(.nt-preview-keep-open) { display: none !important; }
+#ntPreviewFloatMask { display: none !important; }
+#viewport.nt-preview-floated-out:not(.nt-preview-keep-open) > #ntPreviewFloatMask { display: flex !important; }
+html.nt-pv-floating #btnFloatPreview, html.nt-pv-floating #btnReopenMainPreview { border-color: var(--accent, #f5b544); color: var(--accent, #f5b544); }
+#ntPvFloatCard { display: none; }
+html.nt-pv-floating:not(.nt-pv-keep-open) #ntPvFloatCard {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0;
+  padding: 14px 16px; border-radius: 10px; border: 1px dashed var(--accent, rgba(245,181,68,.5));
+  background: rgba(127,123,240,.06); color: var(--text, #e6e3dc); font-size: 12.5px;
+}
+#ntPvFloatCard .nt-pv-ic { font-size: 20px; color: var(--accent, #f5b544); }
+#ntPvFloatCard .nt-pv-txt { flex: 1 1 220px; line-height: 1.5; }
+#ntPvFloatCard .nt-pv-txt small { display: block; opacity: .68; font-size: 11px; }
+#ntPvFloatCard button { padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 12px; border: 1px solid var(--line2, rgba(255,255,255,.2)); background: var(--panel, rgba(255,255,255,.06)); color: inherit; }
+#ntPvFloatCard button.primary { border-color: transparent; background: var(--accent, #8b7bf0); color: #fff; font-weight: 600; }
+.audio-entry-tools { gap: 6px; }
+.audio-entry-tools button { flex: 1 1 auto; }
+
+/* ---- 预设轨：歌词实际使用的镜头预设信息块（只读派生，双击快捷修改） ---- */
+.nt-clip.kind-preset.derived { background: linear-gradient(180deg, rgba(208,138,62,.34), rgba(208,138,62,.16)); border-style: dashed; opacity: .96; cursor: default; }
+.nt-clip.kind-preset.derived .nt-clip-label { color: #ffd37a; font-size: 10.5px; }
+.nt-clip .nt-clip-pv.actual { background: rgba(0,0,0,.42); color: #b6e3ff; border-left: 2px solid rgba(120,190,255,.6); }
+.nt-clip .nt-clip-pv.actual:hover { color: #dff1ff; }
+

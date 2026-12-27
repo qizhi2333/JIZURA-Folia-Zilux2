@@ -1,0 +1,99 @@
+/* ============================================================
+   时间轴面板（浮动）+ 水印面板 + 旧时间轴折叠
+   ============================================================ */
+
+/* ---------- 旧时间轴：默认折叠 ---------- */
+#timeline,
+.cutinfo,
+#cutPick {
+  transition: none;
+}
+.tl-collapse-btn {
+  margin-left: 6px;
+}
+/* 折叠态：canvas 高度为 0、不可交互 */
+.col-stage.is-tl-collapsed #timeline { height: 0 !important; border: 0; overflow: hidden; }
+.col-stage.is-tl-collapsed .cutinfo { display: none; }
+.col-stage.is-tl-collapsed #cutPick { display: none !important; }
+
+/* ---------- 新时间轴面板（浮动） ---------- */
+#tlPanel {
+  position: fixed;
+  left: 24px;
+  bottom: 40px;
+  width: min(960px, calc(100vw - 48px));
+  height: 300px;
+  min-width: 420px;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  background: #14161b;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+  z-index: 8000;
+  overflow: hidden;
+}
+#tlPanel[hidden] { display: none; }
+#tlPanelBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 12px;
+  background: #1b1e25;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: grab;
+  user-select: none;
+}
+#tlPanelBar:active { cursor: grabbing; }
+#tlPanelBar strong { font-size: 12px; letter-spacing: 0.06em; color: #e9e6e0; }
+#tlPanelBar .muted { font-size: 11px; margin-left: 4px; }
+#tlPanelBar .spacer { flex: 1; }
+#tlPanelBar button { padding: 3px 9px; font-size: 12px; }
+#tlPanelCanvas { flex: 1; min-height: 0; width: 100%; touch-action: none; display: block; }
+#tlPanelResizer {
+  position: absolute;
+  right: 0; bottom: 0;
+  width: 18px; height: 18px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, rgba(255,255,255,0.25) 50%, rgba(255,255,255,0.25) 60%, transparent 60%, transparent 70%, rgba(255,255,255,0.25) 70%);
+}
+
+/* ---------- 水印面板 ---------- */
+.wm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+}
+.wm-head { display: flex; align-items: center; gap: 12px; }
+.wm-head h3 { margin: 0; font-size: 14px; }
+.wm-head .check { margin: 0; }
+.wm-kind { display: flex; gap: 4px; margin-left: auto; }
+.wm-kind button {
+  padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.wm-kind button[aria-pressed='true'] { border-color: var(--amber); color: var(--amber); }
+.wm-body { display: flex; flex-direction: column; gap: 10px; }
+.wm-grid { display: grid; grid-template-columns: 92px 1fr; gap: 12px; }
+.wm-slot {
+  display: grid; place-items: center;
+  aspect-ratio: 1; border: 1px dashed var(--line); border-radius: 8px;
+  background: repeating-conic-gradient(#1a1c22 0 25%, #12141a 0 50%) 50% / 16px 16px;
+  color: var(--muted); font-size: 12px; cursor: pointer; overflow: hidden;
+}
+.wm-slot img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.wm-fields { display: flex; flex-direction: column; gap: 6px; }
+.wm-fields .field { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.wm-fields .field input[type='range'] { flex: 1; }
+.wm-fields .field b, .wm-pos .field b { min-width: 38px; text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
+.wm-fields .field select, .wm-fields .field input[type='text'], .wm-fields .field input[type='number'] { flex: 1; min-width: 0; }
+.wm-pos { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.wm-pos .field { display: flex; align-items: center; gap: 8px; }
+.wm-pos .field input { flex: 1; }
+.wm-tip { margin: 0; font-size: 11px; }

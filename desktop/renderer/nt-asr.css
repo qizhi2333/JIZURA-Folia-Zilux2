@@ -1,0 +1,148 @@
+/* ============================================================================
+ * desktop/renderer/nt-asr.css — 音频识别工作台（片段级校对 + 写入时间轴）
+ * ========================================================================== */
+.nt-modal-mask { position: fixed; inset: 0; z-index: 9200; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
+.nt-modal { width: min(860px, 94vw); max-height: 88vh; display: flex; flex-direction: column; background: #1a1d23; color: #e6e3dc; border: 1px solid rgba(255,255,255,.16); border-radius: 10px; box-shadow: 0 24px 60px rgba(0,0,0,.6); font-family: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 12px; overflow: hidden; }
+.nt-modal-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #20242c; border-bottom: 1px solid rgba(255,255,255,.08); }
+.nt-modal-head h3 { margin: 0; font-size: 13px; letter-spacing: .04em; }
+.nt-modal-head .nt-sub { color: #8d93a1; font-size: 11px; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-modal-head button.nt-x { border: none; background: transparent; color: #8d93a1; font-size: 16px; cursor: pointer; width: 26px; height: 26px; border-radius: 5px; }
+.nt-modal-head button.nt-x:hover { background: rgba(255,255,255,.1); color: #fff; }
+.nt-modal-body { padding: 10px 14px; overflow-y: auto; flex: 1 1 auto; }
+.nt-modal-foot { display: flex; align-items: center; gap: 8px; padding: 9px 14px; background: #20242c; border-top: 1px solid rgba(255,255,255,.08); }
+.nt-modal-foot .nt-spacer { flex: 1 1 auto; }
+.nt-btn2 { border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.05); color: #e6e3dc; border-radius: 5px; padding: 5px 11px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.nt-btn2:hover:not(:disabled) { background: rgba(255,255,255,.12); }
+.nt-btn2:disabled { opacity: .4; cursor: default; }
+.nt-btn2.primary { background: #f5b544; border-color: #f5b544; color: #1a1409; font-weight: 600; }
+.nt-btn2.primary:hover:not(:disabled) { background: #ffc860; }
+.nt-btn2.danger { color: #ff9a9a; border-color: rgba(255,120,120,.35); }
+.nt-btn2.on { background: rgba(245,181,68,.18); color: #f5b544; border-color: rgba(245,181,68,.4); }
+.nt-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); background: transparent; color: #b9b6ae; cursor: pointer; font-size: 11px; }
+.nt-chip.on { background: #f5b544; border-color: #f5b544; color: #1a1409; font-weight: 600; }
+.nt-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.nt-asr-file { flex: 1 1 auto; min-width: 200px; color: #b9b6ae; font-size: 11px; }
+.nt-progress { margin: 8px 0; }
+.nt-progress .nt-bar { height: 6px; background: #2a2f3a; border-radius: 3px; overflow: hidden; }
+.nt-progress .nt-bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #f5b544, #ffd27a); border-radius: 3px; transition: width .15s; }
+.nt-progress .nt-meta { display: flex; justify-content: space-between; font-size: 11px; color: #b9b6ae; margin-bottom: 3px; }
+.nt-progress .nt-err { color: #ff9a9a; font-size: 11px; margin-top: 4px; word-break: break-all; }
+.nt-seg-list { margin: 8px 0 0; padding: 0; list-style: none; max-height: 300px; overflow-y: auto; border: 1px solid rgba(255,255,255,.08); border-radius: 6px; background: #14161b; }
+.nt-seg { display: grid; grid-template-columns: 54px 56px 56px 1fr auto; gap: 4px; align-items: center; padding: 4px 6px; border-bottom: 1px solid rgba(255,255,255,.05); }
+.nt-seg:last-child { border-bottom: none; }
+.nt-seg input[type=number] { width: 100%; box-sizing: border-box; background: #12141a; border: 1px solid rgba(255,255,255,.12); color: #e6e3dc; border-radius: 3px; font-size: 11px; padding: 2px 4px; font-family: ui-monospace, Consolas, monospace; }
+.nt-seg input[type=text] { width: 100%; box-sizing: border-box; background: #12141a; border: 1px solid rgba(255,255,255,.12); color: #e6e3dc; border-radius: 3px; font-size: 12px; padding: 3px 6px; }
+.nt-seg.low { background: rgba(255,170,60,.07); }
+.nt-seg button { border: none; background: transparent; color: #8d93a1; cursor: pointer; width: 22px; height: 22px; border-radius: 4px; font-size: 12px; padding: 0; }
+.nt-seg button:hover { background: rgba(255,255,255,.1); color: #fff; }
+.nt-seg .nt-dur { color: #8d93a1; font-size: 10px; text-align: right; font-family: ui-monospace, Consolas, monospace; padding-right: 2px; }
+.nt-seg-head { display: grid; grid-template-columns: 54px 56px 56px 1fr auto; gap: 4px; padding: 3px 6px; font-size: 10px; color: #8d93a1; background: #1d2129; position: sticky; top: 0; }
+.nt-note { color: #8d93a1; font-size: 11px; line-height: 1.7; }
+.nt-warn { color: #ffcf7a; background: rgba(245,181,68,.1); border: 1px solid rgba(245,181,68,.3); border-radius: 5px; padding: 5px 8px; font-size: 11px; margin: 6px 0; }
+.nt-empty-box { color: #8d93a1; padding: 16px; text-align: center; font-size: 12px; }
+.nt-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* ---- 音乐平台面板 ---- */
+.nt-music-tabs { display: flex; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
+.nt-music-tab { border: 1px solid rgba(255,255,255,.16); background: transparent; color: #b9b6ae; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.nt-music-tab.on { background: rgba(245,181,68,.16); border-color: rgba(245,181,68,.5); color: #f5b544; }
+.nt-music-tab .dot { width: 6px; height: 6px; border-radius: 50%; background: #555; }
+.nt-music-tab .dot.ok { background: #58b07a; } .nt-music-tab .dot.warn { background: #f5b544; } .nt-music-tab .dot.bad { background: #d06060; }
+.nt-qr { display: flex; gap: 14px; align-items: flex-start; padding: 8px 0; }
+.nt-qr img { width: 150px; height: 150px; background: #fff; border-radius: 6px; padding: 4px; object-fit: contain; }
+.nt-qr .nt-qr-info { flex: 1; font-size: 12px; color: #b9b6ae; line-height: 1.7; }
+.nt-qr .nt-qr-info b { color: #e6e3dc; }
+.nt-candidate { display: flex; align-items: center; gap: 8px; padding: 5px 7px; border-bottom: 1px solid rgba(255,255,255,.06); cursor: pointer; }
+.nt-candidate:hover, .nt-candidate.on { background: rgba(245,181,68,.08); }
+.nt-candidate .nt-cover { width: 32px; height: 32px; border-radius: 4px; background: #2a2f3a; object-fit: cover; flex: 0 0 auto; }
+.nt-candidate .nt-meta { flex: 1 1 auto; min-width: 0; }
+.nt-candidate .nt-title { font-size: 12px; color: #ece8e0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-candidate .nt-artist { font-size: 11px; color: #8d93a1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-candidate .nt-dur { font-size: 10px; color: #8d93a1; font-family: ui-monospace, Consolas, monospace; flex: 0 0 auto; }
+.nt-candidate .nt-pv { font-size: 10px; color: #ffcf7a; border: 1px solid rgba(245,181,68,.4); border-radius: 3px; padding: 0 3px; flex: 0 0 auto; }
+.nt-import-opts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.nt-import-opts label { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: #b9b6ae; cursor: pointer; }
+.nt-import-opts input { accent-color: #f5b544; }
+.nt-lyric-preview { max-height: 150px; overflow-y: auto; border: 1px solid rgba(255,255,255,.08); border-radius: 5px; background: #14161b; padding: 5px 8px; font-size: 11px; color: #b9b6ae; white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; margin-top: 6px; }
+.nt-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.25); border-top-color: #f5b544; border-radius: 50%; animation: nt-spin .7s linear infinite; vertical-align: -2px; }
+@keyframes nt-spin { to { transform: rotate(360deg); } }
+
+/* ============================================================================
+ * 音乐平台导入弹窗（nt-music-modal）—— 2.0 改版：平台下拉 + 顶部账号栏 + 搜索/候选/歌词分区
+ * ========================================================================== */
+.nt-music-modal { width: min(760px, 94vw); }
+.ntm-topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 9px 11px; margin-bottom: 9px;
+  background: #14161b; border: 1px solid rgba(255,255,255,.08); border-radius: 8px;
+}
+.ntm-field { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.ntm-lab { color: #8d93a1; font-size: 11px; letter-spacing: .04em; white-space: nowrap; }
+.ntm-select {
+  min-width: 190px; max-width: 260px;
+  background: #101217; color: #e6e3dc;
+  border: 1px solid rgba(255,255,255,.16); border-radius: 6px;
+  padding: 5px 26px 5px 9px; font-size: 12px; line-height: 1.3; cursor: pointer;
+  appearance: none; -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #8d93a1 50%), linear-gradient(135deg, #8d93a1 50%, transparent 50%);
+  background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+}
+.ntm-select:hover { border-color: rgba(245,181,68,.5); }
+.ntm-select:focus { outline: none; border-color: #f5b544; box-shadow: 0 0 0 2px rgba(245,181,68,.18); }
+.ntm-select option { background: #1a1d23; color: #e6e3dc; }
+
+.ntm-account { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.ntm-user { display: inline-flex; align-items: center; gap: 6px; color: #b9b6ae; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+.ntm-user b { color: #e6e3dc; font-weight: 600; }
+.ntm-dot { width: 7px; height: 7px; border-radius: 50%; background: #555; flex: none; }
+.ntm-dot.ok { background: #58b07a; box-shadow: 0 0 0 2px rgba(88,176,122,.18); }
+.ntm-dot.warn { background: #f5b544; }
+.ntm-dot.bad { background: #d06060; }
+
+.ntm-login-panel {
+  margin: 0 0 10px; padding: 9px 11px 10px;
+  background: #14161b; border: 1px solid rgba(245,181,68,.28); border-radius: 8px;
+}
+.ntm-login-panel[hidden] { display: none; }
+.ntm-login-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.ntm-login-head b { font-size: 12px; color: #f5b544; }
+.ntm-login-panel .nt-qr { padding: 2px 0 0; }
+.ntm-login-panel .nt-qr img { width: 140px; height: 140px; }
+
+.ntm-search { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; }
+.ntm-search input {
+  background: #12141a; color: #e6e3dc;
+  border: 1px solid rgba(255,255,255,.16); border-radius: 6px;
+  padding: 6px 9px; font-size: 12px; line-height: 1.3; outline: none;
+}
+.ntm-search input::placeholder { color: #6f7889; }
+.ntm-search input:focus { border-color: #f5b544; box-shadow: 0 0 0 2px rgba(245,181,68,.15); }
+#ntMusArtist { flex: 0 0 150px; }
+#ntMusTitle { flex: 1 1 auto; min-width: 0; }
+
+#ntMusStatusRow { margin: 2px 0 8px; min-height: 16px; }
+#ntMusStatus { color: #8d93a1; }
+
+.ntm-candidates {
+  border: 1px solid rgba(255,255,255,.08); border-radius: 8px; overflow: hidden;
+  background: #14161b; max-height: 42vh; overflow-y: auto;
+}
+.ntm-candidates:empty { display: none; }
+.ntm-candidates::-webkit-scrollbar { width: 8px; }
+.ntm-candidates::-webkit-scrollbar-thumb { background: #303644; border-radius: 8px; }
+.ntm-candidates .nt-candidate { padding: 7px 9px; gap: 10px; transition: background .12s; }
+.ntm-candidates .nt-candidate:hover { background: rgba(255,255,255,.045); }
+.ntm-candidates .nt-candidate.on { background: rgba(245,181,68,.11); box-shadow: inset 2px 0 0 #f5b544; }
+.ntm-candidates .nt-candidate .nt-cover { width: 38px; height: 38px; border-radius: 6px; }
+.ntm-candidates .nt-candidate .nt-title { font-size: 12.5px; }
+.ntm-candidates .nt-candidate .nt-artist { font-size: 11px; margin-top: 1px; }
+.ntm-candidates .nt-candidate .nt-dur { font-size: 11px; }
+
+.ntm-lyricbox { margin-top: 10px; padding: 8px 10px 10px; background: #14161b; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; }
+.ntm-lyricbox[hidden] { display: none; }
+.ntm-lyricbox .nt-row { margin: 0 0 6px; }
+.ntm-seltitle { font-size: 12.5px; color: #f0ece4; }
+.ntm-lyricbox .nt-lyric-preview { margin-top: 0; max-height: 170px; }
+
+.nt-music-modal .nt-modal-foot .nt-note { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

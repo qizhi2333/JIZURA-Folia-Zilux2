@@ -1,0 +1,32 @@
+// android/variables.gradle —— 安卓 SDK 版本与依赖版本（T05）
+// ---------------------------------------------------------------------------
+// 由 scripts/setup-android.mjs 覆盖到 `npx cap add android` 生成的工程里。
+// 硬性要求（架构 T05 / PRD §6.1）：minSdk 24 / targetSdk 34 / compileSdk 34。
+//
+// ★ 版本纪律：本文件在 `cap sync` 后仍需保留（见 android/README.md 的覆盖清单）。
+ext {
+    // —— SDK 版本（T05 判据：24 / 34 / 34） ——
+    minSdkVersion = 24
+    compileSdkVersion = 34
+    targetSdkVersion = 34
+
+    // —— AndroidX / Capacitor 6 依赖版本 ——
+    androidxActivityVersion = '1.8.2'
+    androidxAppCompatVersion = '1.6.1'
+    androidxCoordinatorLayoutVersion = '1.2.0'
+    androidxCoreVersion = '1.12.0'
+    androidxFragmentVersion = '1.6.2'
+    coreSplashScreenVersion = '1.0.1'
+    androidxWebkitVersion = '1.9.0'
+    junitVersion = '4.13.2'
+    androidxJunitVersion = '1.1.5'
+    androidxEspressoCoreVersion = '3.5.1'
+    cordovaAndroidVersion = '10.1.1'
+
+    // —— Capacitor 6 全家桶（含 Camera 的 saveToGallery 落 MediaStore 相册） ——
+    // 具体版本由 package.json 的 dependencies 决定；此处只列需要在 Gradle 侧
+    // 显式引用的核心模块版本锚点。
+    capCameraVersion = '6.1.2'
+    capFilesystemVersion = '6.0.2'
+    capShareVersion = '6.0.3'
+}

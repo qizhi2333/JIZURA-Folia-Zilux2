@@ -1,0 +1,684 @@
+{
+  "_meta": {
+    "generatedBy": "T05 / tools/parity-check.mjs",
+    "version": 1,
+    "description": "控件 id → {desktop, mobile, depth} 全量映射（架构文档附录 A 的唯一映射表）。desktop 为 renderer 内锚点（原 DOM id，桌面复用原结构）；mobile 为 mobile/src/<相对路径>#<锚点>。depth：0=常驻外壳，1=tab 内，2=抽屉（tab→sheet 最深两层，满足 depth≤2）。",
+    "baseline": "jizura-src/zh-hans/index.html L469–779 全部 id ∪ desktop/renderer/legacy-ui.js 全部 $(\"…\") 引用"
+  },
+  "app": {
+    "desktop": "renderer/index.html#app",
+    "mobile": "mobile/src/App.tsx#AppShell",
+    "depth": 0
+  },
+  "modeMobile": {
+    "desktop": "renderer/index.html#modeEasy",
+    "mobile": "mobile/src/App.tsx#AppShell",
+    "depth": 0,
+    "note": "桌面端按 PRD §5.2 有意移除「手机」按钮；手机版面由独立移动 App 承载，非功能丢失"
+  },
+  "modeEasy": {
+    "desktop": "renderer/index.html#modeEasy",
+    "mobile": "mobile/src/App.tsx#AppShell",
+    "depth": 0,
+    "note": "移动端为统一版面，简易/详细由 StyleGrid 的深度分段承载"
+  },
+  "modePro": {
+    "desktop": "renderer/index.html#modePro",
+    "mobile": "mobile/src/App.tsx#AppShell",
+    "depth": 0,
+    "note": "移动端为统一版面，简易/详细由 StyleGrid 的深度分段承载"
+  },
+  "toast": {
+    "desktop": "renderer/index.html#toast",
+    "mobile": "mobile/src/App.tsx#ToastHost",
+    "depth": 0
+  },
+  "btnOmakaseTop": {
+    "desktop": "renderer/index.html#btnOmakaseTop",
+    "mobile": "mobile/src/components/TabBar.tsx#onOmakase",
+    "depth": 0
+  },
+  "btnOmakase": {
+    "desktop": "renderer/index.html#btnOmakase",
+    "mobile": "mobile/src/components/TabBar.tsx#onOmakase",
+    "depth": 0
+  },
+  "btnOmakaseBig": {
+    "desktop": "renderer/index.html#btnOmakaseBig",
+    "mobile": "mobile/src/components/TabBar.tsx#onOmakase",
+    "depth": 0
+  },
+  "btnMenu": {
+    "desktop": "renderer/index.html#btnMenu",
+    "mobile": "mobile/src/components/AppBar.tsx#onOpenMenu",
+    "depth": 0
+  },
+  "songTitle": {
+    "desktop": "renderer/index.html#songTitle",
+    "mobile": "mobile/src/sheets/MetaSheet.tsx#setTitle",
+    "depth": 2
+  },
+  "songArtist": {
+    "desktop": "renderer/index.html#songArtist",
+    "mobile": "mobile/src/sheets/MetaSheet.tsx#setArtist",
+    "depth": 2
+  },
+  "fileProject": {
+    "desktop": "renderer/index.html#fileProject",
+    "mobile": "mobile/src/sheets/MenuSheet.tsx#onProjectFile",
+    "depth": 2
+  },
+  "btnSave": {
+    "desktop": "renderer/index.html#btnSave",
+    "mobile": "mobile/src/sheets/MenuSheet.tsx#saveProject",
+    "depth": 2
+  },
+  "btnAE": {
+    "desktop": "renderer/index.html#btnAE",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportAe",
+    "depth": 1
+  },
+  "btnReset": {
+    "desktop": "renderer/index.html#btnReset",
+    "mobile": "mobile/src/sheets/ResetSheet.tsx#ResetSheet",
+    "depth": 2
+  },
+  "btnTerms": {
+    "desktop": "renderer/index.html#btnTerms",
+    "mobile": "mobile/src/sheets/TermsSheet.tsx#TermsSheet",
+    "depth": 2
+  },
+  "resetDlg": {
+    "desktop": "renderer/index.html#resetDlg",
+    "mobile": "mobile/src/sheets/ResetSheet.tsx#ResetSheet",
+    "depth": 2
+  },
+  "resetTitle": {
+    "desktop": "renderer/index.html#resetTitle",
+    "mobile": "mobile/src/sheets/ResetSheet.tsx#ResetSheet",
+    "depth": 2
+  },
+  "termsDlg": {
+    "desktop": "renderer/index.html#termsDlg",
+    "mobile": "mobile/src/sheets/TermsSheet.tsx#TermsSheet",
+    "depth": 2
+  },
+  "termsTitle": {
+    "desktop": "renderer/index.html#termsTitle",
+    "mobile": "mobile/src/sheets/TermsSheet.tsx#TermsSheet",
+    "depth": 2
+  },
+  "tour": {
+    "desktop": "renderer/index.html#tour",
+    "mobile": "mobile/src/sheets/TapHelpSheet.tsx#TapHelpSheet",
+    "depth": 2,
+    "note": "导览/上手说明在移动端合并为「打轴说明」抽屉"
+  },
+  "tourTitle": {
+    "desktop": "renderer/index.html#tourTitle",
+    "mobile": "mobile/src/sheets/TapHelpSheet.tsx#TapHelpSheet",
+    "depth": 2
+  },
+  "btnTour": {
+    "desktop": "renderer/index.html#btnTour",
+    "mobile": "mobile/src/sheets/TapHelpSheet.tsx#TapHelpSheet",
+    "depth": 2
+  },
+  "tapPanel": {
+    "desktop": "renderer/index.html#tapPanel",
+    "mobile": "mobile/src/features/TapPanel.tsx#TapPanel",
+    "depth": 1
+  },
+  "tapRate": {
+    "desktop": "renderer/index.html#tapRate",
+    "mobile": "mobile/src/features/TapPanel.tsx#setTapRate",
+    "depth": 1
+  },
+  "tapCount": {
+    "desktop": "renderer/index.html#tapCount",
+    "mobile": "mobile/src/features/TapPanel.tsx#setTapCount",
+    "depth": 1
+  },
+  "tapLine": {
+    "desktop": "renderer/index.html#tapLine",
+    "mobile": "mobile/src/features/TapPanel.tsx#jz-tap__line",
+    "depth": 1
+  },
+  "tapCountNum": {
+    "desktop": "renderer/index.html#tapCountNum",
+    "mobile": "mobile/src/features/TapPanel.tsx#count",
+    "depth": 1
+  },
+  "tapBtn": {
+    "desktop": "renderer/index.html#tapBtn",
+    "mobile": "mobile/src/features/TapPanel.tsx#tapHit",
+    "depth": 1
+  },
+  "tapBack": {
+    "desktop": "renderer/index.html#tapBack",
+    "mobile": "mobile/src/features/TapPanel.tsx#tapUndo",
+    "depth": 1
+  },
+  "tapStop": {
+    "desktop": "renderer/index.html#tapStop",
+    "mobile": "mobile/src/features/TapPanel.tsx#tapStop",
+    "depth": 1
+  },
+  "fileLrc": {
+    "desktop": "renderer/index.html#fileLrc",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#loadLrc",
+    "depth": 1
+  },
+  "btnClearLyrics": {
+    "desktop": "renderer/index.html#btnClearLyrics",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#clearLyrics",
+    "depth": 1
+  },
+  "btnSyntax": {
+    "desktop": "renderer/index.html#btnSyntax",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#syntaxHelp",
+    "depth": 1
+  },
+  "lyrics": {
+    "desktop": "renderer/index.html#lyrics",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#lyricText",
+    "depth": 1
+  },
+  "lyricLang": {
+    "desktop": "renderer/index.html#lyricLang",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#setLang",
+    "depth": 1
+  },
+  "langNote": {
+    "desktop": "renderer/index.html#langNote",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#langAuto",
+    "depth": 1
+  },
+  "syntax": {
+    "desktop": "renderer/index.html#syntax",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#syntaxHelp",
+    "depth": 1
+  },
+  "audioName": {
+    "desktop": "renderer/index.html#audioName",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#audioNote",
+    "depth": 1
+  },
+  "audioFile": {
+    "desktop": "renderer/index.html#audioFile",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#loadAudioFile",
+    "depth": 1
+  },
+  "btnTap": {
+    "desktop": "renderer/index.html#btnTap",
+    "mobile": "mobile/src/features/TapPanel.tsx#TapPanel",
+    "depth": 1
+  },
+  "bpm": {
+    "desktop": "renderer/index.html#bpm",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#setBpm",
+    "depth": 1
+  },
+  "offset": {
+    "desktop": "renderer/index.html#offset",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#setOffset",
+    "depth": 1
+  },
+  "lineScale": {
+    "desktop": "renderer/index.html#lineScale",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#setLineScale",
+    "depth": 1
+  },
+  "snap": {
+    "desktop": "renderer/index.html#snap",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#setSnap",
+    "depth": 1
+  },
+  "btnResetTimes": {
+    "desktop": "renderer/index.html#btnResetTimes",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#setTimingLineTimesEmpty",
+    "depth": 1
+  },
+  "linesInfo": {
+    "desktop": "renderer/index.html#linesInfo",
+    "mobile": "mobile/src/features/LineList.tsx#linesInfo",
+    "depth": 1
+  },
+  "lineList": {
+    "desktop": "renderer/index.html#lineList",
+    "mobile": "mobile/src/features/LineList.tsx#LineList",
+    "depth": 1
+  },
+  "viewport": {
+    "desktop": "renderer/index.html#viewport",
+    "mobile": "mobile/src/features/PreviewCanvas.tsx#PreviewCanvas",
+    "depth": 1
+  },
+  "view": {
+    "desktop": "renderer/index.html#view",
+    "mobile": "mobile/src/features/PreviewCanvas.tsx#canvas",
+    "depth": 1
+  },
+  "viewMsg": {
+    "desktop": "renderer/index.html#viewMsg",
+    "mobile": "mobile/src/App.tsx#ToastHost",
+    "depth": 0,
+    "note": "预览区提示统一走 toast 宿主"
+  },
+  "keyBadge": {
+    "desktop": "renderer/index.html#keyBadge",
+    "mobile": "mobile/src/features/PreviewCanvas.tsx#badge",
+    "depth": 1
+  },
+  "btnPlay": {
+    "desktop": "renderer/index.html#btnPlay",
+    "mobile": "mobile/src/features/Transport.tsx#toggle",
+    "depth": 1
+  },
+  "timeNow": {
+    "desktop": "renderer/index.html#timeNow",
+    "mobile": "mobile/src/features/Transport.tsx#fmt",
+    "depth": 1
+  },
+  "timeDur": {
+    "desktop": "renderer/index.html#timeDur",
+    "mobile": "mobile/src/features/Transport.tsx#duration",
+    "depth": 1
+  },
+  "scrub": {
+    "desktop": "renderer/index.html#scrub",
+    "mobile": "mobile/src/features/Transport.tsx#scrub",
+    "depth": 1
+  },
+  "btnLoop": {
+    "desktop": "renderer/index.html#btnLoop",
+    "mobile": "mobile/src/features/Transport.tsx#cycleLoop",
+    "depth": 1
+  },
+  "btnMute": {
+    "desktop": "renderer/index.html#btnMute",
+    "mobile": "mobile/src/features/Transport.tsx#mute",
+    "depth": 1
+  },
+  "vol": {
+    "desktop": "renderer/index.html#vol",
+    "mobile": "mobile/src/features/Transport.tsx#setVol",
+    "depth": 1
+  },
+  "btnPrev": {
+    "desktop": "renderer/index.html#btnPrev",
+    "mobile": "mobile/src/features/QuickGrid.tsx#histPrev",
+    "depth": 1
+  },
+  "btnNext": {
+    "desktop": "renderer/index.html#btnNext",
+    "mobile": "mobile/src/features/QuickGrid.tsx#histNext",
+    "depth": 1
+  },
+  "btnPrev2": {
+    "desktop": "renderer/index.html#btnPrev2",
+    "mobile": "mobile/src/features/QuickGrid.tsx#histPrev",
+    "depth": 1
+  },
+  "btnNext2": {
+    "desktop": "renderer/index.html#btnNext2",
+    "mobile": "mobile/src/features/QuickGrid.tsx#histNext",
+    "depth": 1
+  },
+  "histPos": {
+    "desktop": "renderer/index.html#histPos",
+    "mobile": "mobile/src/features/QuickGrid.tsx#histIndex",
+    "depth": 1
+  },
+  "btnShuffle": {
+    "desktop": "renderer/index.html#btnShuffle",
+    "mobile": "mobile/src/features/QuickGrid.tsx#rerollPart",
+    "depth": 1
+  },
+  "btnUndoEdit": {
+    "desktop": "renderer/index.html#btnUndoEdit",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#undo",
+    "depth": 1
+  },
+  "tlOut": {
+    "desktop": "renderer/index.html#tlOut",
+    "mobile": "mobile/src/features/TimelineCanvas.tsx#zoomOut",
+    "depth": 1
+  },
+  "tlIn": {
+    "desktop": "renderer/index.html#tlIn",
+    "mobile": "mobile/src/features/TimelineCanvas.tsx#zoomIn",
+    "depth": 1
+  },
+  "tlFit": {
+    "desktop": "renderer/index.html#tlFit",
+    "mobile": "mobile/src/features/TimelineCanvas.tsx#TimelineCanvas",
+    "depth": 1
+  },
+  "timeline": {
+    "desktop": "renderer/index.html#timeline",
+    "mobile": "mobile/src/features/TimelineCanvas.tsx#TimelineCanvas",
+    "depth": 1
+  },
+  "cutInfo": {
+    "desktop": "renderer/index.html#cutInfo",
+    "mobile": "mobile/src/sheets/LineSheet.tsx#LineSheet",
+    "depth": 2
+  },
+  "cutPick": {
+    "desktop": "renderer/index.html#cutPick",
+    "mobile": "mobile/src/sheets/CutPickSheet.tsx#CutPickSheet",
+    "depth": 2
+  },
+  "cutPickTitle": {
+    "desktop": "renderer/index.html#cutPickTitle",
+    "mobile": "mobile/src/sheets/CutPickSheet.tsx#CutPickSheet",
+    "depth": 2
+  },
+  "cutPickHint": {
+    "desktop": "renderer/index.html#cutPickHint",
+    "mobile": "mobile/src/sheets/CutPickSheet.tsx#cutPick.hint",
+    "depth": 2
+  },
+  "cutPickAuto": {
+    "desktop": "renderer/index.html#cutPickAuto",
+    "mobile": "mobile/src/sheets/CutPickSheet.tsx#cutPick.auto",
+    "depth": 2
+  },
+  "cutPickClose": {
+    "desktop": "renderer/index.html#cutPickClose",
+    "mobile": "mobile/src/components/BottomSheet.tsx#onClose",
+    "depth": 2
+  },
+  "cutPickGrid": {
+    "desktop": "renderer/index.html#cutPickGrid",
+    "mobile": "mobile/src/sheets/CutPickSheet.tsx#setCutTech",
+    "depth": 2
+  },
+  "easyPanel": {
+    "desktop": "renderer/index.html#easyPanel",
+    "mobile": "mobile/src/App.tsx#AppShell",
+    "depth": 0,
+    "note": "移动端即「简洁优先」的统一版面"
+  },
+  "eExtra": {
+    "desktop": "renderer/index.html#eExtra",
+    "mobile": "mobile/src/sheets/AdvancedSheet.tsx#extra",
+    "depth": 2
+  },
+  "eWa": {
+    "desktop": "renderer/index.html#eWa",
+    "mobile": "mobile/src/sheets/AdvancedSheet.tsx#wa",
+    "depth": 2
+  },
+  "easyNow": {
+    "desktop": "renderer/index.html#easyNow",
+    "mobile": "mobile/src/features/QuickGrid.tsx#currentLook",
+    "depth": 1
+  },
+  "eStyle": {
+    "desktop": "renderer/index.html#eStyle",
+    "mobile": "mobile/src/features/QuickGrid.tsx#rerollPart",
+    "depth": 1
+  },
+  "ePalette": {
+    "desktop": "renderer/index.html#ePalette",
+    "mobile": "mobile/src/features/QuickGrid.tsx#randomPalette",
+    "depth": 1
+  },
+  "eMood": {
+    "desktop": "renderer/index.html#eMood",
+    "mobile": "mobile/src/features/QuickGrid.tsx#rerollPart",
+    "depth": 1
+  },
+  "eCut": {
+    "desktop": "renderer/index.html#eCut",
+    "mobile": "mobile/src/features/QuickGrid.tsx#rerollPart",
+    "depth": 1
+  },
+  "eAspect": {
+    "desktop": "renderer/index.html#eAspect",
+    "mobile": "mobile/src/features/AspectChips.tsx#setAspect",
+    "depth": 1
+  },
+  "eRes": {
+    "desktop": "renderer/index.html#eRes",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.res",
+    "depth": 1
+  },
+  "eFps": {
+    "desktop": "renderer/index.html#eFps",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.fps",
+    "depth": 1
+  },
+  "eKey": {
+    "desktop": "renderer/index.html#eKey",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.keyBg",
+    "depth": 1
+  },
+  "eCenter": {
+    "desktop": "renderer/index.html#eCenter",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.centerFree",
+    "depth": 1
+  },
+  "eMP4": {
+    "desktop": "renderer/index.html#eMP4",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportMp4",
+    "depth": 1
+  },
+  "eMP4File": {
+    "desktop": "renderer/index.html#eMP4File",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportMp4File",
+    "depth": 1
+  },
+  "eLRC": {
+    "desktop": "renderer/index.html#eLRC",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#saveLrc",
+    "depth": 1
+  },
+  "ePNG": {
+    "desktop": "renderer/index.html#ePNG",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportPng",
+    "depth": 1
+  },
+  "ePNGA": {
+    "desktop": "renderer/index.html#ePNGA",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportPngAlpha",
+    "depth": 1
+  },
+  "ePNGL": {
+    "desktop": "renderer/index.html#ePNGL",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportPngLayers",
+    "depth": 1
+  },
+  "styleGrid": {
+    "desktop": "renderer/index.html#styleGrid",
+    "mobile": "mobile/src/features/StyleGrid.tsx#StyleGrid",
+    "depth": 1
+  },
+  "fontRoles": {
+    "desktop": "renderer/index.html#fontRoles",
+    "mobile": "mobile/src/sheets/FontSheet.tsx#style.fontRoles",
+    "depth": 2
+  },
+  "localFont": {
+    "desktop": "renderer/index.html#localFont",
+    "mobile": "mobile/src/sheets/FontSheet.tsx#FontSheet",
+    "depth": 2
+  },
+  "btnAddFont": {
+    "desktop": "renderer/index.html#btnAddFont",
+    "mobile": "mobile/src/sheets/FontSheet.tsx#FontSheet",
+    "depth": 2
+  },
+  "fontFile": {
+    "desktop": "renderer/index.html#fontFile",
+    "mobile": "mobile/src/sheets/FontSheet.tsx#FontSheet",
+    "depth": 2
+  },
+  "accentOn": {
+    "desktop": "renderer/index.html#accentOn",
+    "mobile": "mobile/src/sheets/ColorSheet.tsx#accentOn",
+    "depth": 2
+  },
+  "colorRowAccent": {
+    "desktop": "renderer/index.html#colorRowAccent",
+    "mobile": "mobile/src/sheets/ColorSheet.tsx#ACCENT",
+    "depth": 2
+  },
+  "btnRandPalette": {
+    "desktop": "renderer/index.html#btnRandPalette",
+    "mobile": "mobile/src/sheets/ColorSheet.tsx#randomPalette",
+    "depth": 2
+  },
+  "paletteSwatch": {
+    "desktop": "renderer/index.html#paletteSwatch",
+    "mobile": "mobile/src/features/QuickGrid.tsx#swatch",
+    "depth": 1
+  },
+  "colorOn": {
+    "desktop": "renderer/index.html#colorOn",
+    "mobile": "mobile/src/sheets/ColorSheet.tsx#enabled",
+    "depth": 2
+  },
+  "colorRow": {
+    "desktop": "renderer/index.html#colorRow",
+    "mobile": "mobile/src/sheets/ColorSheet.tsx#BASE",
+    "depth": 2
+  },
+  "fxSliders": {
+    "desktop": "renderer/index.html#fxSliders",
+    "mobile": "mobile/src/features/FxSliders.tsx#FxSliders",
+    "depth": 1
+  },
+  "fxFlash": {
+    "desktop": "renderer/index.html#fxFlash",
+    "mobile": "mobile/src/features/FxSliders.tsx#style.flash",
+    "depth": 1
+  },
+  "fxKoma": {
+    "desktop": "renderer/index.html#fxKoma",
+    "mobile": "mobile/src/features/FxSliders.tsx#style.koma",
+    "depth": 1
+  },
+  "fxHideNo": {
+    "desktop": "renderer/index.html#fxHideNo",
+    "mobile": "mobile/src/features/FxSliders.tsx#style.hideNo",
+    "depth": 1
+  },
+  "fxHideTime": {
+    "desktop": "renderer/index.html#fxHideTime",
+    "mobile": "mobile/src/features/FxSliders.tsx#style.hideTime",
+    "depth": 1
+  },
+  "fxHud": {
+    "desktop": "renderer/index.html#fxHud",
+    "mobile": "mobile/src/features/FxSliders.tsx#style.hud",
+    "depth": 1
+  },
+  "seed": {
+    "desktop": "renderer/index.html#seed",
+    "mobile": "mobile/src/features/FxSliders.tsx#setSeed",
+    "depth": 1
+  },
+  "btnSeed": {
+    "desktop": "renderer/index.html#btnSeed",
+    "mobile": "mobile/src/features/FxSliders.tsx#shuffle",
+    "depth": 1
+  },
+  "tExtra": {
+    "desktop": "renderer/index.html#tExtra",
+    "mobile": "mobile/src/sheets/AdvancedSheet.tsx#extra",
+    "depth": 2
+  },
+  "tWa": {
+    "desktop": "renderer/index.html#tWa",
+    "mobile": "mobile/src/sheets/AdvancedSheet.tsx#wa",
+    "depth": 2
+  },
+  "techFilter": {
+    "desktop": "renderer/index.html#techFilter",
+    "mobile": "mobile/src/features/TechLists.tsx#filter",
+    "depth": 1
+  },
+  "techTotal": {
+    "desktop": "renderer/index.html#techTotal",
+    "mobile": "mobile/src/features/TechLists.tsx#style.techTotal",
+    "depth": 1
+  },
+  "techLists": {
+    "desktop": "renderer/index.html#techLists",
+    "mobile": "mobile/src/features/TechLists.tsx#TechLists",
+    "depth": 1
+  },
+  "outAspect": {
+    "desktop": "renderer/index.html#outAspect",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.aspect",
+    "depth": 1
+  },
+  "outRes": {
+    "desktop": "renderer/index.html#outRes",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.res",
+    "depth": 1
+  },
+  "outFps": {
+    "desktop": "renderer/index.html#outFps",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.fps",
+    "depth": 1
+  },
+  "outQuality": {
+    "desktop": "renderer/index.html#outQuality",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.quality",
+    "depth": 1
+  },
+  "outKey": {
+    "desktop": "renderer/index.html#outKey",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.keyBg",
+    "depth": 1
+  },
+  "outCenter": {
+    "desktop": "renderer/index.html#outCenter",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.centerFree",
+    "depth": 1
+  },
+  "outAudio": {
+    "desktop": "renderer/index.html#outAudio",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.includeAudio",
+    "depth": 1
+  },
+  "btnMP4": {
+    "desktop": "renderer/index.html#btnMP4",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportMp4",
+    "depth": 1
+  },
+  "btnMP4File": {
+    "desktop": "renderer/index.html#btnMP4File",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportMp4File",
+    "depth": 1
+  },
+  "btnPNG": {
+    "desktop": "renderer/index.html#btnPNG",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportPng",
+    "depth": 1
+  },
+  "btnPNGA": {
+    "desktop": "renderer/index.html#btnPNGA",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportPngAlpha",
+    "depth": 1
+  },
+  "btnLRC": {
+    "desktop": "renderer/index.html#btnLRC",
+    "mobile": "mobile/src/tabs/LyricsTab.tsx#saveLrc",
+    "depth": 1
+  },
+  "btnPNGL": {
+    "desktop": "renderer/index.html#btnPNGL",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.exportPngLayers",
+    "depth": 1
+  },
+  "codecNote": {
+    "desktop": "renderer/index.html#codecNote",
+    "mobile": "mobile/src/features/ExportPanel.tsx#export.codecNote",
+    "depth": 1
+  }
+}

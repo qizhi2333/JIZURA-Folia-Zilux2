@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>JIZURA — 歌词动态视频制作工具</title>
+<meta name="description" content="在浏览器中把歌词做成动态歌词视频，并导出 MP4。">
+<!-- T02：桌面壳。DOM 复用原 jizura-src/zh-hans/index.html 的 L470–778；
+     两处必要删改：① 移除「手机」模式按钮（PRD §5.2 视图菜单去掉手机版面）；
+     ② 移除语言跳转 <select>（桌面为单语言构建，其 location.href 会跳到不存在的目录）。
+     共享资产用相对路径引入，使 app:// 与 file:// 两种协议都能加载。 -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="../../core/tokens.css">
+<link rel="stylesheet" href="./desktop.css">
+<link rel="stylesheet" href="./bg-ui.css">
+<link rel="stylesheet" href="./edit-ui.css">
+<link rel="stylesheet" href="./timeline2.css">
+<link rel="stylesheet" href="./nt-asr.css">
+<link rel="stylesheet" href="./folia-orig-settings.css">
+<!-- 2.x 设计系统：必须在全部面板 CSS 之后，覆盖旧样式 -->
+<link rel="stylesheet" href="./theme.css">
+<link rel="stylesheet" href="./theme2.css">
+<script>
+/* 早于首帧定主题，避免闪烁 */
+(function(){try{var v=localStorage.getItem('jizura.theme');document.documentElement.setAttribute('data-theme',v==='light'||v==='dark'?v:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();
+</script>
+<!-- 画布配色同步：必须在所有绘制脚本之前，window.JZ_THEME 供时间轴/标尺读取 -->
+<script src="./theme.js"></script>
+</head>
+<body>
+<div id="tour" class="tour" hidden role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+  <div class="tour-spot"></div>
+  <div class="tour-bub">
+    <div class="tour-step mono muted"></div>
+    <h3 id="tourTitle" class="tour-title"></h3>
+    <p class="tour-text"></p>
+    <div class="tour-nav"><button class="tour-skip ghost small">跳过</button><span class="tour-sp"></span><button class="tour-prev ghost small">上一步</button><button class="tour-next primary small">下一步</button></div>
+  </div>
+</div>
+<div id="app">
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">字面</span><span class="word">JIZURA</span><span class="tag">lyric motion engine</span><span class="ver" id="brandVer" title="JIZURA 封装版版本"></span></div>
+    <div class="proj">
+      <input id="songTitle" type="text" placeholder="歌名（显示在标题卡和 HUD 上）" aria-label="歌名">
+      <input id="songArtist" type="text" placeholder="艺人" aria-label="艺人">
+    </div>
+    <button id="btnOmakaseTop" class="primary omk-top" title="随机决定风格、氛围、特效与配色">随机生成一版</button>
+    <button id="btnMenu" class="ghost menu-btn" aria-expanded="false" aria-controls="appMenu">菜单</button>
+    <button id="btnTheme" class="ghost" title="切换深色 / 浅色主题" aria-label="切换深色或浅色主题">
+      <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M4.2 12H2M22 12h-2.2M5.6 5.6 7.2 7.2M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6"/></svg>
+      <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.4 14.2A8.4 8.4 0 0 1 9.8 3.6a8.4 8.4 0 1 0 10.6 10.6Z"/></svg>
+    </button>
+    <div class="modes" role="group" aria-label="界面模式">
+      <button id="modeEasy" aria-pressed="false" title="以一键生成为主的简洁界面">简易</button>
+      <button id="modePro" aria-pressed="true" title="显示全部设置">详细</button>
+      <button id="btnTour" class="ghost tour-btn" title="简易模式使用导览" aria-label="使用导览">？</button>
+    </div>
+    <div class="acts">
+      <label class="file" title="打开已保存的项目（.json）">打开<input id="fileProject" type="file" accept=".json,application/json"></label>
+      <button id="btnSave" title="将项目保存为 .json">保存</button>
+      <button id="btnAE" title="导出供 After Effects 面板使用的项目数据">导出到 AE</button>
+      <button id="btnReset" class="ghost" title="清除歌词、歌曲、设置与历史，回到最初的状态">初始化</button>
+      <button id="btnTerms" class="ghost terms-open" title="输出物的权利与许可">使用说明</button>
+    </div>
+  </header>
+
+  <main class="work">
+    <!-- ================= left: lyrics & timing ================= -->
+    <section class="col col-left" aria-label="歌词与时间">
+      <div id="tapPanel" class="tapbox" hidden>
+          <div class="hint">跟着音乐，在每行开始的瞬间按 <span class="kbd">Space</span> 键或下方按钮。按错了就按 <span class="kbd">Backspace</span> 或“撤销一次”。要从中间某行重来，请点行列表里的 ◎。一行有多个镜头时，在镜头切换的瞬间按 <span class="kbd">Tab</span>，也能对齐该行各镜头的开始时间。</div>
+          <div class="tap-opts"><label>速度 <select id="tapRate" aria-label="点按时的播放速度"><option value="1">1×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option></select></label><label><input type="checkbox" id="tapCount"> 倒数</label></div>
+          <div class="next">下一行：<b id="tapLine">—</b><b id="tapCountNum" class="tap-count" hidden></b></div>
+          <button id="tapBtn" class="tap">TAP</button>
+          <button id="tapBack" class="ghost">撤销一次</button>
+          <button id="tapStop" class="ghost">结束</button>
+      </div>
+      <div class="sec">
+        <div class="sec-h"><h2>歌词</h2><span class="sec-btns"><button id="btnAsr" class="ghost small" title="本地语音识别字幕（中文 / 粤语 / 英语 / 日语），不上传音频">语音识别</button><label class="file ghost small" title="读取 LRC / SRT / VTT 歌词文件（SRT、VTT 自动转为带时间歌词），替换当前歌词（可用“撤销”恢复）">读取 LRC<input id="fileLrc" type="file" accept=".lrc,.srt,.vtt,.txt,text/plain"></label><button id="btnClearLyrics" class="ghost small" title="清除歌词，以及各行的时间点、逐行设置与导出范围（可用“撤销”或 Ctrl+Z 找回）">清除歌词</button><button id="btnSyntax" class="ghost small" aria-expanded="false">语法</button></span></div>
+        <!-- 音频入口与音乐平台 / 音频识别入口（先载音乐，再核对歌词） -->
+        <div id="audioEntry" class="audio-entry">
+          <div id="audioName" class="muted audio-name">未载入音乐（载入后会检测节拍并对齐镜头）</div>
+          <div class="row">
+            <label class="file" title="MP3、WAV、M4A 等">载入音乐<input id="audioFile" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"></label>
+            <button id="btnTap" title="边播放音乐边在每行开头轻点">轻点同步</button>
+          </div>
+          <div class="row audio-entry-tools">
+<button id="btnMusic" class="ghost small" title="从音乐平台搜索并导入歌手/歌名（网易云 / QQ 音乐 / 酷狗音乐 / 汽水音乐；账号在 JIZURA 内独立登录）">🎵 音乐平台</button>
+            <button id="btnAsr2" class="ghost small" title="本地离线语音识别（优化版）">🎙 音频识别</button>
+          </div>
+        </div>
+        <textarea id="lyrics" rows="9" spellcheck="false" aria-label="歌词（1 行 = 1 句）"></textarea>
+        <label class="lang-row">歌词语言<select id="lyricLang"><option value="auto">自动识别</option><option value="ja">日本語</option><option value="zh-Hant">繁體中文</option><option value="zh-Hans">简体中文</option><option value="ko">한국어</option><option value="en">English</option></select><span id="langNote" class="muted"></span></label>
+        <div id="syntax" class="syntax" hidden>
+          <ul>
+            <li>1 行就是 1 句。空行会留出短暂停顿</li>
+            <li><code>我还记得/黎明的颜色</code> … <code>/</code> 标记镜头的切分点</li>
+            <li><code>*透明*</code> … 强调（更大、更有冲击力的效果）</li>
+            <li>行末的 <code>!</code> … 加入闪光和震动</li>
+            <li><code>歌词|注音或备注</code> … 注释布局中的小字</li>
+            <li><code>[01:23.45]歌词</code> … 直接使用 LRC 时间戳</li>
+            <li><code>[间奏 8]</code> … 8 秒的间奏（不显示歌词，只有背景和装饰）。省略秒数时为 4 秒，也可以用点击同步或标记调整长度</li>
+            <li><code>#</code> 开头的行 … 注释（忽略）</li>
+          </ul>
+        </div>
+        <div id="asrPanel" class="asr-panel" hidden>
+          <div class="asr-panel__head">
+            <strong>本地语音识别字幕</strong>
+            <span id="asrFile" class="muted"></span>
+          </div>
+          <div class="asr-panel__langs" role="group" aria-label="识别语言">
+            <button type="button" class="asr-lang" data-lang="zh" aria-pressed="true">中文</button>
+            <button type="button" class="asr-lang" data-lang="yue" aria-pressed="false">粤语</button>
+            <button type="button" class="asr-lang" data-lang="en" aria-pressed="false">EN</button>
+            <button type="button" class="asr-lang" data-lang="ja" aria-pressed="false">日本語</button>
+            <button type="button" class="asr-lang" data-lang="auto" aria-pressed="false">自动</button>
+          </div>
+          <div class="asr-panel__opts">
+            <label class="row" style="gap:6px" title="先用 Demucs 把人声从伴奏里分离出来，再识别。带伴奏的歌建议开启；纯人声可关闭对比效果">
+              <input id="asrSeparate" type="checkbox" checked> 人声分离（伴奏多时更准）
+            </label>
+          </div>
+          <div class="asr-progress">
+            <div class="asr-progress__meta"><span id="asrStage">准备中</span><span id="asrPercent">0%</span></div>
+            <div class="asr-progress__bar"><i id="asrBar"></i></div>
+          </div>
+          <div id="asrConfirm" class="asr-confirm" hidden>
+            <span>识别会替换当前歌词与各行时间（可用“撤销”恢复）。</span>
+            <button type="button" id="asrConfirmGo" class="danger small">继续替换</button>
+            <button type="button" id="asrConfirmBack" class="ghost small">返回</button>
+          </div>
+          <div class="asr-panel__acts">
+            <button type="button" id="asrPick" class="primary small">选择音频并识别</button>
+            <button type="button" id="asrCancel" class="ghost small" disabled>取消</button>
+            <button type="button" id="asrClose" class="ghost small">关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-h"><h2>音乐与时间</h2></div>
+        <div class="fields pro-only">
+          <label class="field">BPM<input id="bpm" type="number" min="0" max="300" step="0.1" placeholder="自动"></label>
+          <label class="field">开始（秒）<input id="offset" type="number" min="0" step="0.05"></label>
+          <label class="field" title="歌词整体提前/延后（秒，可负数）。正数 = 歌词延后；LRC 自带的 [offset:] 会叠加在这里">歌词偏移<input id="lyricOffset" type="number" step="0.01" placeholder="0"></label>
+          <label class="field">行时长<input id="lineScale" type="number" min="0.4" max="3" step="0.05"></label>
+        </div>
+        <div class="row pro-only">
+          <label class="row" style="gap:6px"><input id="snap" type="checkbox"> 吸附节拍</label>
+          <button id="btnResetTimes" class="ghost small">清除手动时间</button>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-h"><h2>行与镜头</h2><span id="linesInfo" class="muted mono"></span></div>
+        <ol id="lineList"></ol>
+      </div>
+    </section>
+
+    <!-- ================= center: stage ================= -->
+    <section class="col col-stage" aria-label="预览">
+      <div class="viewport" id="viewport"><canvas id="view" width="1280" height="720"></canvas><div id="viewMsg" class="overlay-msg" hidden></div><div id="keyBadge" class="key-badge" hidden></div><div id="toast" class="toast" role="status" aria-live="polite" hidden></div><div id="ntPreviewFloatMask" aria-hidden="true">预览已移到浮动窗口（可拖到副屏）</div></div>
+      <div class="row preview-dock">
+        <button id="btnFloatPreview" class="ghost small" title="把预览画面弹到独立浮动窗口（可拖到副屏 / 置顶）">⧉ 浮动预览</button>
+      </div>
+      <div class="transport">
+        <button id="btnPlay" class="play" aria-label="播放">▶</button>
+        <span id="timeNow" class="tc">00:00.00</span><span class="tc muted">/</span><span id="timeDur" class="tc muted">00:00.00</span>
+        <input id="scrub" type="range" min="0" max="10000" value="0" aria-label="播放位置">
+        <button id="btnLoop" class="ghost small" aria-pressed="true" title="循环播放整首">循环</button>
+        <span class="vol"><button id="btnMute" class="ghost small" aria-pressed="false" title="点击静音／取消静音（仅限预览，不影响导出音量）">音量</button><input id="vol" type="range" min="0" max="100" value="80" aria-label="预览音量"></span>
+        <span class="hist-btns">
+          <button id="btnPrev" class="ghost small icon-txt" title="回到上一个方案" aria-label="上一个">◀</button>
+          <button id="btnNext" class="ghost small icon-txt" title="前往下一个方案" aria-label="下一个">▶</button>
+        </span>
+        <button id="btnShuffle" class="accent" title="设置不变，只重新随机编排（锁定的行保持不变）">随机编排</button>
+        <select class="themeSel" aria-label="一键随机的主题" title="一键随机的主题（选择后，会在该方向内随机生成，并打开所需的部件开关）"><option value="">不指定主题</option><option value="lyricpv">文字PV</option><option value="kinetic">动态文字</option><option value="wa">和风</option><option value="horror">恐怖</option><option value="pop">流行</option><option value="ballad">抒情</option></select>
+        <button id="btnOmakase" class="primary" title="风格、氛围、特效、配色全部随机（快捷键 R）">一键随机</button>
+      </div>
+      <div class="tl-bar">
+        <span class="tl-hint muted">拖动行分隔标记（上方刻度）可调整位置。按住 <span class="kbd">Shift</span> 则不吸附节拍</span>
+        <span class="tl-btns">
+           <button id="btnTimelinePanel" class="ghost small" title="打开剪映 / PR 式时间轴窗口（独立窗口，可拖到程序窗口外或副屏），支持间奏与单行时长编辑">时间轴面板</button>
+          <button id="btnTlToggle" class="ghost small tl-collapse-btn" aria-expanded="false" title="展开 / 折叠原时间轴">展开时间轴</button>
+          <button id="btnUndoEdit" class="ghost small" title="撤销歌词和时间的修改（Ctrl+Z）" disabled>撤销</button>
+          <button id="tlOut" class="ghost small icon-txt" title="缩小" aria-label="缩小时间轴">−</button>
+          <button id="tlIn" class="ghost small icon-txt" title="放大（也可在时间轴上滚动滚轮）" aria-label="放大时间轴">＋</button>
+          <button id="tlFit" class="ghost small" title="显示整首歌">全曲</button>
+        </span>
+      </div>
+      <canvas id="timeline" aria-label="时间轴（点击跳转，拖动行分隔标记可调整）"></canvas>
+      <div class="cutinfo" id="cutInfo"></div>
+      <div id="cutPick" class="cut-pick pro-only" hidden>
+        <div class="cut-pick-h">
+          <strong id="cutPickTitle">手法</strong>
+          <span class="muted" id="cutPickHint">只更换这个镜头</span>
+          <button type="button" id="cutPickAuto" class="ghost small">自动</button>
+          <button type="button" id="cutPickClose" class="ghost small" aria-label="关闭">✕</button>
+        </div>
+        <div id="cutPickGrid" class="tech-grid checks"></div>
+      </div>
+    </section>
+
+    <!-- ================= right: look & output ================= -->
+    <section class="col col-right" aria-label="风格与导出">
+      <div id="easyPanel" class="easy" hidden>
+        <div class="easy-hero">
+          <button id="btnOmakaseBig" class="omakase">一键生成</button>
+          <label class="theme-row">主题<select class="themeSel" aria-label="一键随机的主题"><option value="">不指定主题</option><option value="lyricpv">文字PV</option><option value="kinetic">动态文字</option><option value="wa">和风</option><option value="horror">恐怖</option><option value="pop">流行</option><option value="ballad">抒情</option></select><small class="muted">选择后，会在该方向内随机生成</small></label>
+          <p class="hint">每按一次，风格、氛围、动态、配色、编排都会整体改变。也可以按键盘上的 <span class="kbd">R</span> 键执行。</p>
+          <div class="hist-row">
+            <button id="btnPrev2" class="ghost">◀ 上一个</button>
+            <span id="histPos" class="muted mono"></span>
+            <button id="btnNext2" class="ghost">下一个 ▶</button>
+          </div>
+          <div class="pick-sets">
+            <label class="check"><input id="eExtra" class="extra-toggle" type="checkbox"><span>使用新增特效<small>首个公开版之后新增的约 350 种特效、12 套配色和 6 款字体也会成为一键生成和随机编排的候选（关闭时只用首个公开版的特效）</small></span></label>
+            <label class="check"><input id="eWa" class="wa-toggle" type="checkbox" checked><span>使用和风特效<small>灯笼、明信片、障子、折扇、家纹、青海波、樱花花瓣等和风图形。关闭后，一键生成和随机编排不会选用</small></span></label>
+            <label class="check"><input class="typo-toggle" type="checkbox" checked><span>使用文字排版部件<small>只用线条、数字与排版呈现的文字 PV 部件（约 50 个）</small></span></label>
+            <label class="check"><input class="kinetic-toggle" type="checkbox" checked><span>使用动态文字部件<small>逐词移动、弹跳、堆叠，以动态为主的部件（约 50 个）</small></span></label>
+            <label class="check"><input class="extra2-toggle" type="checkbox"><span>使用新增特效 2<small>v0.12 新增的 855 个部件（标记“追2”）。文字排版、动态文字、恐怖、和风的新部件还需要各自开关同时打开</small></span></label>
+            <label class="check"><input class="horror-toggle" type="checkbox"><span>也使用恐怖特效<small>约 50 个诡异氛围的部件与 3 组配色。开启后，一键生成的氛围会加入“恐怖”</small></span></label>
+            <label class="check"><input class="unify-toggle" type="checkbox"><span>统一感</span></label>
+            <label class="check"><input class="typeset-toggle" type="checkbox"><span>文字排列</span></label>
+          </div>
+        </div>
+        <div class="easy-sec">
+          <h3>当前方案</h3>
+          <div id="easyNow" class="now"></div>
+        </div>
+        <div class="easy-sec">
+          <h3>只换这一项</h3>
+          <div class="easy-grid">
+            <button id="eStyle" title="只换风格">风格</button>
+            <button id="ePalette" title="随机强调色与错位色 A/B">配色</button>
+            <button id="eMood" title="只换动态、故障效果和手法的氛围">氛围</button>
+            <button id="eCut" title="只换布局与动态的组合">编排</button>
+          </div>
+        </div>
+        <div class="easy-sec">
+          <h3>导出</h3>
+          <div class="fields">
+            <label class="field">画面比例<select id="eAspect"><option value="16:9">16:9</option><option value="9:16">9:16 竖屏</option><option value="4:3">4:3</option><option value="3:4">3:4 竖屏</option><option value="1:1">1:1</option><option value="4:5">4:5 竖屏</option><option value="21:9">21:9</option></select></label>
+            <label class="field">分辨率<select id="eRes"><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select></label>
+            <label class="field">fps<select id="eFps"><option>24</option><option>30</option><option>60</option></select></label>
+            <label class="field field-wide">背景<select id="eKey"><option value="off">常规（风格背景）</option><option value="green">绿幕（用于合成）</option><option value="black">黑底（用于合成）</option></select></label>
+          </div>
+          <label class="check center-free"><input id="eCenter" class="center-toggle" type="checkbox"><span>留出画面中央（放角色用）<small>以在中央叠加角色等素材为前提，把文字与特效放在横屏画面的左右、竖屏画面的上下，并逐行交替。背景与画面效果仍覆盖整个画面（预览会用虚线标出留空的范围）</small></span></label>
+          <label class="row center-dir" hidden>竖屏时<select class="centerDirSel" aria-label="竖屏画面的分法"><option value="tb">分成上下</option><option value="lr">分成左右</option></select></label>
+          <div class="rng-row"><span class="rng-lab">导出范围</span><select class="rngFrom" aria-label="导出范围的第一行"></select><span class="muted">～</span><select class="rngTo" aria-label="导出范围的最后一行"></select><span class="rngInfo muted mono"></span></div>
+          <div class="outbtns"><button id="eMP4" class="primary">导出 MP4</button><button id="eMP4File" class="ghost mp4file" hidden title="先选择要保存的文件，直接写入该文件。长歌曲或 1080p 以上因浏览器内存不足而失败时使用（Chrome / Edge）">大型视频用（直接保存为文件）</button><button id="eLRC" class="ghost" title="导出带有每行开始时间的歌词（.lrc）。选择了导出范围时，只导出那些行，时间从视频开头算起">导出 LRC</button></div>
+          <div class="outbtns out-png"><button id="ePNG" class="ghost">PNG 序列（ZIP）</button><button id="ePNGA" class="ghost">透明 PNG（ZIP，无背景）</button><button id="ePNGL" class="ghost" title="将后景（背景图形和歌词后方的装饰）与前景（歌词及其装饰、重影）分别导出为透明 PNG，放在两个文件夹（back / front）中。全屏效果会同时作用于两者，把前景叠在后景上即可还原正常画面">透明 PNG 前景／后景（ZIP）</button></div>
+          <button class="terms-open linkish">关于导出视频的权利</button>
+          <div class="exp-box" hidden>
+            <button class="exp-share primary" hidden>分享并保存</button>
+            <div class="progress"><i class="exp-bar"></i></div>
+            <div class="row" style="justify-content:space-between;margin-top:6px"><span class="exp-text muted mono">—</span><button class="exp-cancel ghost small">取消</button></div>
+          </div>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="style" aria-selected="true">风格</button>
+        <button role="tab" data-tab="fx" aria-selected="false">特效</button>
+        <button role="tab" data-tab="tech" aria-selected="false">手法</button>
+        <button role="tab" data-tab="out" aria-selected="false">导出</button>
+      </nav>
+
+      <div class="tabpane" data-pane="style">
+        <div id="styleGrid" class="style-grid"></div>
+        <h3>字体用途</h3>
+        <div id="fontRoles"></div>
+        <div class="row" style="margin-top:8px">
+          <input id="localFont" type="text" placeholder="本机字体名称（例：宋体）" style="flex:1">
+          <button id="btnAddFont">添加</button>
+        </div>
+        <div class="row" style="margin-top:8px"><label class="file">字体文件（.ttf/.otf）<input id="fontFile" type="file" accept=".ttf,.otf,.woff,.woff2"></label></div>
+        <h3>强调色与错位色</h3>
+        <label class="check"><input id="accentOn" type="checkbox"><span>使用自定义颜色<small>应用到所有场景。亮度会根据背景自动调整</small></span></label>
+        <div class="color-row" id="colorRowAccent"></div>
+        <div class="row" style="margin-top:10px">
+          <button id="btnRandPalette" class="accent">随机配色</button>
+          <div id="paletteSwatch" class="swatches" aria-hidden="true"></div>
+        </div>
+        <h3>背景与文字颜色</h3>
+        <label class="check"><input id="colorOn" type="checkbox"><span>自定义主背景和文字颜色</span></label>
+        <div class="color-row" id="colorRow"></div>
+      </div>
+
+      <div class="tabpane" data-pane="fx" hidden>
+        <div class="unify-box">
+          <label class="check"><input class="unify-toggle" type="checkbox"><span>统一感</span></label>
+          <label class="check"><input class="typeset-toggle" type="checkbox"><span>文字排列</span></label>
+        </div>
+        <div id="fxSliders"></div>
+        <div class="row" style="margin-top:6px">
+          <label class="row" style="gap:6px"><input id="fxFlash" type="checkbox"> 闪光</label>
+          <label class="row" style="gap:6px">抽帧 <select id="fxKoma" title="动态每秒绘制几张（与输出 fps 无关）"><option value="0">全帧（同输出 fps）</option><option value="12">一拍二（12 张/秒）</option><option value="8">一拍三（8 张/秒）</option></select></label>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <label class="row" style="gap:6px" title="不绘制版式或装饰附带的“No.01”“#03”等数字（歌词中的数字保留）"><input id="fxHideNo" type="checkbox"> 隐藏装饰数字</label>
+          <label class="row" style="gap:6px" title="不绘制版式或装饰附带的“00:12.34”等时间（歌词中的时间保留）"><input id="fxHideTime" type="checkbox"> 隐藏装饰时间</label>
+        </div>
+        <div class="fields" style="margin-top:12px">
+          <label class="field">HUD<select id="fxHud"><option value="auto">随风格</option><option value="on">始终显示</option><option value="off">不显示</option></select></label>
+          <label class="field">种子<input id="seed" type="number" step="1"></label>
+          <label class="field">&nbsp;<button id="btnSeed" class="ghost">新种子</button></label>
+        </div>
+        <p class="note">相同的种子会生成相同的编排。逐行“重新随机”和“锁定”请在左侧行列表中操作。</p>
+      </div>
+
+      <div class="tabpane" data-pane="tech" hidden>
+        <div class="pick-sets">
+          <label class="check"><input id="tExtra" class="extra-toggle" type="checkbox"><span>使用新增特效<small>带“新增”标记的手法、风格和字体。关闭时，一键生成和随机编排只使用首个公开版的特效</small></span></label>
+          <label class="check"><input id="tWa" class="wa-toggle" type="checkbox" checked><span>使用和风特效<small>带“和”标记的手法和风格。关闭后，一键生成和随机编排不会选用（在新增内容的判断之后应用；逐行手动指定时仍可使用）</small></span></label>
+          <label class="check"><input class="typo-toggle" type="checkbox" checked><span>使用文字排版部件<small>标有“文”的手法。关闭后，一键生成与随机重排不会选用</small></span></label>
+          <label class="check"><input class="kinetic-toggle" type="checkbox" checked><span>使用动态文字部件<small>标有“动”的手法。关闭后，一键生成与随机重排不会选用</small></span></label>
+            <label class="check"><input class="extra2-toggle" type="checkbox"><span>使用新增特效 2<small>v0.12 新增的 855 个部件（标记“追2”）。文字排版、动态文字、恐怖、和风的新部件还需要各自开关同时打开</small></span></label>
+          <label class="check"><input class="horror-toggle" type="checkbox"><span>也使用恐怖特效<small>标有“恐”的手法与风格。一键生成只在“恐怖”氛围时使用</small></span></label>
+        </div>
+        <div class="row" style="margin-bottom:10px"><input id="techFilter" type="text" placeholder="按名称筛选手法" style="flex:1" aria-label="按名称筛选手法"><span id="techTotal" class="muted mono"></span></div>
+        <p class="note">画面上可见的预览会自动循环播放。</p>
+        <div id="techLists"></div>
+      </div>
+
+      <div class="tabpane" data-pane="out" hidden>
+        <div class="fields">
+          <label class="field">画面比例<select id="outAspect"><option value="16:9">16:9</option><option value="9:16">9:16 竖屏</option><option value="4:3">4:3</option><option value="3:4">3:4 竖屏</option><option value="1:1">1:1</option><option value="4:5">4:5 竖屏</option><option value="21:9">21:9</option></select></label>
+          <label class="field">分辨率<select id="outRes"><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select></label>
+          <label class="field">fps<select id="outFps"><option>24</option><option>30</option><option>60</option></select></label>
+          <label class="field">画质<select id="outQuality"><option value="standard">标准</option><option value="high">高</option><option value="max">最高</option></select></label>
+          <label class="field field-wide">背景<select id="outKey"><option value="off">常规（风格背景）</option><option value="green">绿幕（用于合成）</option><option value="black">黑底（用于合成）</option></select></label>
+        </div>
+        <p class="note key-note">选择绿幕／黑底时，只在纯色背景上绘制白色文字和特效（不含背景图案、纸张质感、粒子和暗角），预览也会同步显示。绿幕可用视频剪辑软件的色度键抠像，黑底可用“滤色”混合或亮度键抠像，再叠加到其他画面上。</p>
+        <label class="check center-free"><input id="outCenter" class="center-toggle" type="checkbox"><span>留出画面中央（放角色用）<small>以在中央叠加角色等素材为前提，把文字与特效放在横屏画面的左右、竖屏画面的上下，并逐行交替。背景与画面效果仍覆盖整个画面（预览会用虚线标出留空的范围）</small></span></label>
+          <label class="row center-dir" hidden>竖屏时<select class="centerDirSel" aria-label="竖屏画面的分法"><option value="tb">分成上下</option><option value="lr">分成左右</option></select></label>
+        <label class="row" style="gap:6px;margin-top:10px"><input id="outAudio" type="checkbox" checked> 在视频中包含音乐</label>
+        <div class="rng-row"><span class="rng-lab">导出范围</span><select class="rngFrom" aria-label="导出范围的第一行"></select><span class="muted">～</span><select class="rngTo" aria-label="导出范围的最后一行"></select><span class="rngInfo muted mono"></span></div>
+        <div class="outbtns">
+          <button id="btnMP4" class="primary">导出 MP4</button>
+          <button id="btnMP4File" class="mp4file" hidden title="先选择要保存的文件，直接写入该文件。长歌曲或 1080p 以上因浏览器内存不足而失败时使用（Chrome / Edge）">MP4（大型视频用，直接保存为文件）</button>
+          <button id="btnPNG">PNG 序列（ZIP）</button>
+          <button id="btnPNGA">透明 PNG（ZIP，无背景）</button>
+          <button id="btnLRC" title="导出带有每行开始时间的歌词（.lrc）。选择了导出范围时，只导出那些行，时间从视频开头算起">歌词（LRC）</button>
+          <button id="btnPNGL" title="将后景（背景图形和歌词后方的装饰）与前景（歌词及其装饰、重影）分别导出为透明 PNG，放在两个文件夹（back / front）中。全屏效果会同时作用于两者，把前景叠在后景上即可还原正常画面">透明 PNG 前景／后景（ZIP）</button>
+        </div>
+        <div style="margin-top:10px;padding:10px;border-radius:9px;border:1px solid rgba(139,123,240,.35);background:rgba(139,123,240,.06)">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <b style="font-size:12.5px">🫥 透明导出（带 Alpha 通道）</b>
+            <select id="outAlphaFmt" style="flex:1;min-width:170px;padding:5px 7px;border-radius:6px">
+              <option value="webm-vp9">WebM（VP9 Alpha · 体积小 · 带音乐）</option>
+              <option value="mov-qtrle">MOV（QuickTime 动画 · 高兼容 · 带音乐）</option>
+              <option value="mov-prores">MOV（ProRes 4444 · 专业剪辑 · 带音乐）</option>
+              <option value="png-seq">PNG 透明序列（ZIP · 不含音乐）</option>
+            </select>
+            <button id="btnAlphaVideo" class="primary" style="padding:6px 14px">导出透明视频</button>
+          </div>
+          <p class="note" style="margin:6px 0 0">透明导出不会绘制背景底色（只保留文字、图形与装饰）。MP4（H.264）不支持透明通道；MOV / WebM 可直接导入剪映、PR、AE、DaVinci 叠加角色或底图。</p>
+        </div>
+        <div class="exp-box" hidden style="margin-top:12px">
+          <button class="exp-share primary" hidden>分享并保存</button>
+          <div class="progress"><i class="exp-bar"></i></div>
+          <div class="row" style="justify-content:space-between;margin-top:6px"><span class="exp-text muted mono">—</span><button class="exp-cancel ghost small">取消</button></div>
+        </div>
+        <button class="terms-open linkish" style="margin-top:10px">关于导出视频和图片的权利与许可</button>
+        <p class="note" id="codecNote">导出在此浏览器内完成（推荐 Chrome / Edge）。</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="resetDlg" class="terms" aria-labelledby="resetTitle">
+  <form method="dialog">
+    <h2 id="resetTitle">初始化</h2>
+    <p>将清除以下全部内容并回到最初的状态。<strong>此操作无法撤销。</strong></p>
+    <ul class="reset-list">
+      <li>歌词、歌名、艺人</li>
+      <li>已导入的歌曲（包括保存在此浏览器中的文件）</li>
+      <li>时间点、逐行设置、导出范围</li>
+      <li>风格、特效、配色、字体等设置</li>
+      <li>方案历史（◀ ▶）与歌词、时间点的“撤销”记录</li>
+    </ul>
+    <p class="terms-sub">显示模式（简易／详细）、预览音量与界面语言保持不变。已保存的项目文件（.json）也不会被删除。</p>
+    <div class="terms-foot"><span></span><span class="row"><button value="cancel" class="ghost">取消</button><button value="reset" class="danger">初始化</button></span></div>
+  </form>
+</dialog>
+<dialog id="termsDlg" class="terms" aria-labelledby="termsTitle">
+  <form method="dialog">
+    <h2 id="termsTitle">使用说明</h2>
+    <div class="terms-main">
+      <p class="terms-big">使用本工具制作的<strong>视频和图片（输出物）的权利归制作者</strong>所有。</p>
+      <p class="terms-sub">※ 所用歌词和音乐的权利归各自的权利人所有。</p>
+    </div>
+    <p>原项目 JIZURA 以 <strong>MIT 许可证</strong> 发布；本整合版因包含 Folia 与 Zilux2 代码，整体按 <strong>AGPL-3.0 许可证</strong> 开源（各原组件仍遵循各自许可）。</p>
+    <p><a href="https://github.com/852wa/JIZURA" target="_blank" rel="noopener">https://github.com/852wa/JIZURA</a></p>
+    <p class="muted terms-note">你输入的歌词和音乐只在此浏览器中处理，不会发送到服务器。</p>
+    <details class="terms-oss"><summary>使用的开源软件</summary>
+      <p>MP4 导出：mp4-muxer（MIT License）<br>字体：Google Fonts 提供的各款字体（SIL Open Font License 1.1）<br>Zilux2 歌词动画模块：移植自 Zilux2（AGPL-3.0 License，作者 KaFuuChino2006）<br>Folia 相关模式：Folia 项目（AGPL-3.0 License，作者 chthollyphile）</p>
+    </details>
+    <details class="terms-oss" open><summary>关于本封装版 · 署名与致谢</summary>
+      <p><strong>整合与移植：K0wAret</strong></p>
+      <p class="muted">B站：UID 384439558</p>
+      <p>欢迎进群<strong>反馈 Bug</strong>、<strong>获取更新</strong>；后续我也会在群里发布一些其他内容。</p>
+      <p class="muted terms-note"><strong>致谢：</strong>本工具的全部功能均由开源项目 JIZURA 实现（作者 <strong>hakoniwa</strong>，MIT 许可证）。
+      本人仅负责<strong>整合与移植</strong>（封装为 Windows 桌面端与安卓端），功能层面的功劳完全属于原作者。
+      请前往原项目点星支持：<a href="https://github.com/852wa/JIZURA" target="_blank" rel="noopener">github.com/852wa/JIZURA</a></p>
+      <p class="muted terms-note"><strong>致谢 Folia：</strong>Folia 模式及原版 Folia 可视化舞台的动画、背景与渲染直接使用原版 Folia 项目，作者 <strong>chthollyphile</strong>，AGPL-3.0 许可证。请前往原项目点星支持：<a href="https://github.com/chthollyphile/folia-major" target="_blank" rel="noopener">github.com/chthollyphile/folia-major</a></p>
+      <p class="muted terms-note"><strong>致谢 Zilux2：</strong>Zilux2 歌词动画（文闪 / 重合 / 拼合 / 零散 / AM 样式 / 话语 / 月落星阶 / 糖果飞行 / 房间 / 纯字 / 唱片 等「Zilux2 随机」）直接运行原版 Zilux2 项目的舞台渲染器，作者 <strong>KaFuuChino2006</strong>，AGPL-3.0 许可证。感谢作者提供这么棒的歌词动画与灵感！请前往原项目点星支持：<a href="https://github.com/KaFuuChino2006/Zilux2" target="_blank" rel="noopener">github.com/KaFuuChino2006/Zilux2</a></p>
+      <p class="muted terms-note"><strong>感谢发言：</strong>感谢 <strong>hakoniwa（JIZURA）</strong>、<strong>chthollyphile（Folia）</strong>、<strong>KaFuuChino2006（Zilux2）</strong> 三位开源作者，以及每一个帮忙测试、反馈 Bug 和提出想法的小伙伴。本项目只是把大家的作品整合到一起，功能的灵魂来自他们。觉得好用的话，别忘了去原项目点个 Star ⭐ 支持原作者！</p>
+    </details>
+    <div class="terms-foot"><span class="muted mono">基于 JIZURA (MIT) · Folia (AGPL-3.0) · Zilux2 (AGPL-3.0) 二次开发</span><button value="close" class="primary" autofocus>关闭</button></div>
+  </form>
+</dialog>
+
+<!-- T02 桌面壳：底部状态栏（statusbar.js 填充）+ 长任务遮罩（desktop-host 的 onBusy 控制） -->
+<div id="jzBusy" class="jz-busy" hidden></div>
+<div id="jzStatus" class="jz-status" role="status" aria-live="polite">
+  <span id="jzStatEngine" class="jz-stat">引擎：加载中…</span>
+  <span id="jzStatSep" class="jz-stat jz-sep" aria-hidden="true">·</span>
+  <span id="jzStatCodec" class="jz-stat">编码器：检测中…</span>
+  <span id="jzStatSep2" class="jz-stat jz-sep" aria-hidden="true">·</span>
+  <span id="jzStatWrite" class="jz-stat">写入：—</span>
+  <span id="jzStatSmoke" class="jz-stat jz-smoke" hidden></span>
+</div>
+
+<!-- T02 加载顺序（固定，勿改）：mp4-muxer → engine → host → app → legacy-ui → desktop-host → statusbar
+     全部为经典脚本（非 ESM）——mp4-muxer 顶层 `var Mp4Muxer` 只在经典脚本下挂到 window。 -->
+<!-- 内嵌回退面板：仅在时间轴 IPC 不可用时（非 Electron / 旧 preload）使用；
+     常规桌面环境走独立窗口 desktop/renderer/timeline.html。
+     注意：它是主窗口内的 position:fixed 元素，超出主窗口的部分会被裁切。 -->
+<div id="tlPanel" hidden>
+  <div id="tlPanelBar">
+    <strong>时间轴</strong>
+    <span class="muted">双击空白插入间奏 · 拖片段改时间 · 拖右端改时长</span>
+    <span class="spacer"></span>
+    <button type="button" id="tlPanelAddIl" class="ghost small" title="在播放头处插入 4 秒间奏">＋ 间奏</button>
+    <button type="button" id="tlPanelDelIl" class="ghost small" title="删除选中的间奏（Delete）">删除</button>
+    <button type="button" id="tlPanelZoomIn" class="ghost small">＋</button>
+    <button type="button" id="tlPanelZoomOut" class="ghost small">−</button>
+    <button type="button" id="tlPanelFit" class="ghost small">全曲</button>
+    <button type="button" id="tlPanelReset" class="ghost small" title="把面板放回默认位置和大小（内嵌回退模式用）">复位</button>
+    <button type="button" id="tlPanelClose" class="ghost small" aria-label="关闭内嵌面板">✕</button>
+  </div>
+  <canvas id="tlPanelCanvas"></canvas>
+  <div id="tlPanelResizer" title="拖动调整大小"></div>
+</div>
+
+<script src="../../core/mp4-muxer.js"></script>
+<script src="../../core/engine.js"></script>
+<script src="../../core/folia.js"></script>
+<script src="../../core/zilux2.js"></script>
+<script src="../../core/folia/motion.js"></script>
+<script src="../../core/folia/background.js"></script>
+<script src="../../core/custom-bg.js"></script>
+<script src="../../core/edit-ext.js"></script>
+<script src="../../core/folia/modes/sonnet.js"></script>
+<script src="../../core/folia/modes/tempera.js"></script>
+<script src="../../core/folia/modes/lumiere.js"></script>
+<script src="../../core/folia/modes/hanabi.js"></script>
+<script src="../../core/folia/modes/pendolo.js"></script>
+<script src="../../core/folia/modes/diorama.js"></script>
+<script src="../../core/folia/modes/partita.js"></script>
+<script src="../../core/folia/modes/cadenza.js"></script>
+<script src="../../core/folia/modes/cappella.js"></script>
+<script src="../../core/folia/modes/claddagh.js"></script>
+<script src="../../core/folia/modes/fume.js"></script>
+<script src="../../core/folia/modes/monet.js"></script>
+<script src="../../core/folia/modes/classic.js"></script>
+<script src="../../core/folia/modes/still.js"></script>
+<script src="../../core/folia/modes/tilt.js"></script>
+<script src="../../core/folia/modes/cinerama.js"></script>
+<script src="../../core/folia/modes/jump.js"></script>
+<script src="../../core/folia/modes/miside.js"></script>
+<script src="../../core/folia/modes/vinyl.js"></script>
+<script src="../../core/folia/modes/rings.js"></script>
+<script src="../../core/host.js"></script>
+<script src="../../core/app.js"></script>
+<script src="./legacy-ui.js"></script>
+<script src="./folia-ui.js"></script>
+<script src="./zilux2-ui.js"></script>
+<script src="./bg-ui.js"></script>
+<script src="./timeline-panel.js"></script>
+<script src="../../core/nt/timeline-model.js"></script>
+<script src="../../core/nt/timeline-audio.js"></script>
+<script src="../../core/nt/timeline-compiler.js"></script>
+<script src="../../core/nt/timeline-bridge.js"></script>
+<script src="./nt-presets.js"></script>
+<script src="./timeline2.js"></script>
+<script src="./motion-panel.js"></script>
+<script src="./nt-pip.js"></script>
+<script src="./wm-ui.js"></script>
+<script src="./desktop-host.js"></script>
+<script src="./music-ui.js"></script>
+<script src="./nt-asr-ui.js"></script>
+<script src="./folia-orig-settings.js"></script>
+<script src="./folia-orig-renderer.js"></script>
+<script src="./zilux2-orig-renderer.js"></script>
+<script src="./statusbar.js"></script>
+<script src="./live-stream-ui.js"></script>
+<script src="./updater-ui.js"></script>
+</body>
+</html>
+
+

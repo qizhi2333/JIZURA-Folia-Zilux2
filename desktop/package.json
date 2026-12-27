@@ -1,0 +1,24 @@
+{
+  "name": "@jizura/desktop",
+  "private": true,
+  "version": "2.2.4",
+  "description": "JIZURA 桌面端（Electron 壳 + 落盘桥 + 原三列 UI 适配）",
+  "main": "main.js",
+  "scripts": {
+    "start": "node ../scripts/run-electron.mjs",
+    "start:file": "node ../scripts/run-electron.mjs -- --file-protocol",
+    "smoke": "node ../scripts/run-electron.mjs -- --smoke-export",
+    "dist": "node ../scripts/build-desktop.mjs"
+  },
+  "devDependencies": {
+    "electron": "44.5.1",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "@neteasecloudmusicapienhanced/api": "^4.41.1",
+    "@yakult-green-tea/qq-music-api": "^3.3.3",
+    "electron-updater": "^6.8.11",
+    "ws": "^8.23.4",
+    "kugoumusicapi": "1.6.0"
+  }
+}
