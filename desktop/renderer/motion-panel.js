@@ -27,7 +27,7 @@
   ];
   var SET_LABEL = { typo: '文字排版', kinetic: '动态文字', wa: '和风', extra2: '追加分2', horror: '恐怖' };
   var state = {
-    open: false, mode: 'lyric', clipId: null,
+    open: false, mode: 'lyric', tab: 'anim', clipId: null,
     group: 'layout', tag: '', query: '',
     targetK: -1,
     modal: null, raf: 0, lastFrame: 0,
@@ -302,7 +302,7 @@
   function renderHead() {
     var c = getClip(), head = state.modal.querySelector('#ntMpHead');
     if (!head) return;
-    var txt = c ? String(c.text || '(空)') : '';
+    var txt = c ? String(c.text || c.name || (c.preset && c.preset.id) || '(片段)') : '';
     var title = state.mode === 'preset' ? '预设片段编辑' : '🎬 镜头动画面板';
     head.innerHTML = '<div class="ntmp-title">' + title + ' <span class="mp-sub" title="' + esc(txt) + '">' + esc(txt.slice(0, 26)) + '</span></div>' +
       '<span class="ntmp-spacer"></span>' +
@@ -311,12 +311,30 @@
       '<button type="button" class="ntmp-btn" data-mp-act="close" aria-label="关闭">✕</button>';
   }
 
+  function renderTabBar(activeTab) {
+    return '<div style="display:flex;gap:8px;padding:10px 14px 0;border-bottom:1px solid rgba(255,255,255,.08)">' +
+      '<button type="button" data-mp-tab="anim" class="ntmp-btn ' + (activeTab === 'anim' ? 'on' : '') + '" style="border-radius:8px 8px 0 0;padding:8px 16px;font-weight:600;' + (activeTab === 'anim' ? 'background:#8b7bf0;color:#fff;border-color:transparent' : '') + '">🎬 动画效果</button>' +
+      '<button type="button" data-mp-tab="time" class="ntmp-btn ' + (activeTab === 'time' ? 'on' : '') + '" style="border-radius:8px 8px 0 0;padding:8px 16px;font-weight:600;' + (activeTab === 'time' ? 'background:#8b7bf0;color:#fff;border-color:transparent' : '') + '">⏱ 更改时间（可视化持续时长）</button></div>';
+  }
+  function renderTimeBody(body) {
+    if (!global.JIZURA_CUT_TIMING) { body.innerHTML = '<div style="padding:20px;color:#ccc">时间编辑器模块未加载</div>'; return; }
+    body.innerHTML = '<div style="flex:1 1 auto;overflow-y:auto;background:#1b1e27"><div id="ntMpTimeHost"></div></div>';
+    var host = body.querySelector('#ntMpTimeHost');
+    global.JIZURA_CUT_TIMING.mountInline(host, { clipId: state.clipId, onClose: function () { state.tab = 'anim'; renderModalBody(); } });
+  }
   function renderModalBody() {
     if (!state.modal || !state.open) return;
     renderHead();
     var body = state.modal.querySelector('#ntMpBody');
     if (!body) return;
     var c = getClip(); if (!c) { close(); return; }
+    // wrap body into a flex-column container with tab switcher
+    body.style.display = 'flex'; body.style.flexDirection = 'column'; body.style.padding = '0'; body.style.overflow = 'hidden';
+    var innerId = 'ntMpInnerBody';
+    var oldInner = body.querySelector('#' + innerId);
+    body.innerHTML = renderTabBar(state.tab || 'anim') + '<div id="' + innerId + '" style="flex:1 1 auto;min-height:0;display:flex;overflow:hidden"></div>';
+    body = body.querySelector('#' + innerId);
+    if (state.tab === 'time') { renderTimeBody(body); return; }
     if (state.mode === 'preset') { renderPresetBody(body); return; }
 
     var curGroup = state.group, j = J(), li = c.lockedItems || {};
@@ -485,6 +503,8 @@
     state.modal.__mpBound = true;
     state.modal.addEventListener('click', function (e) {
       var t = e.target;
+      var tabBtn = t.closest('[data-mp-tab]');
+      if (tabBtn) { state.tab = tabBtn.getAttribute('data-mp-tab'); renderModalBody(); return; }
       var actEl = t.closest('[data-mp-act]');
       if (actEl) {
         var act = actEl.getAttribute('data-mp-act');
@@ -549,18 +569,18 @@
     opts = opts || {};
     var d = getDoc(), N = NT();
     if (!d || !N || !N.clip(d, clipId)) return false;
-    if (!J()) { toast('引擎未加载，无法显示动画预览'); return false; }
-    state.mode = 'lyric'; state.clipId = clipId; state.open = true; state.stageCacheKey = '';
+    state.mode = 'lyric'; state.tab = opts.tab || 'anim'; state.clipId = clipId; state.open = true; state.stageCacheKey = '';
     state.group = opts.group || state.group || 'layout';
     state.targetK = opts.cutIndex != null ? opts.cutIndex : -1;
     ensureModal(); bindEvents(); renderModalBody();
     if (!state.raf) state.raf = global.requestAnimationFrame(tickLoop);
     return true;
   }
-  function openPreset(clipId) {
+  function openPreset(clipId, opts) {
+    opts = opts || {};
     var d = getDoc(), N = NT();
     if (!d || !N || !N.clip(d, clipId)) return false;
-    state.mode = 'preset'; state.clipId = clipId; state.open = true;
+    state.mode = 'preset'; state.tab = opts.tab || 'anim'; state.clipId = clipId; state.open = true;
     ensureModal(); bindEvents(); renderModalBody();
     if (!state.raf) state.raf = global.requestAnimationFrame(tickLoop);
     return true;

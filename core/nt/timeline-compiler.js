@@ -100,6 +100,23 @@
     if (projOv.cuts) ov0.cuts = projOv.cuts;
     if (projOv.cutTech && typeof projOv.cutTech === 'object') ov0.cutTech = JSON.parse(JSON.stringify(projOv.cutTech));
     if (projOv.cutLayouts && typeof projOv.cutLayouts === 'object') ov0.cutLayouts = JSON.parse(JSON.stringify(projOv.cutLayouts));
+    // 注意：clip.lockedItems.cutTime 是用户通过时间轴/可视化时间编辑器设置的最新主数据，优先于旧 project.overrides.cutTime
+    var manualTotalDur = null;
+    if (projOv.__lineDur != null && isFinite(+projOv.__lineDur)) manualTotalDur = +projOv.__lineDur;
+    if (templateProject.timing && templateProject.timing.lineDurations) {
+      var ldMap = templateProject.timing.lineDurations;
+      var ldVal = ldMap[cueIdx] != null ? ldMap[cueIdx] : (ldMap[String(cueIdx)] != null ? ldMap[String(cueIdx)] : null);
+      if (ldVal != null && isFinite(+ldVal)) {
+        // 仅当该时长与片段实际时长有显著差异（用户手动拉长/缩短过）时作为行内显示范围
+        manualTotalDur = Math.max(0.4, +ldVal);
+      }
+    }
+    if (clip.lockedItems && clip.lockedItems.cutTime && typeof clip.lockedItems.cutTime === 'object') {
+      ov0.cutTime = Object.assign({}, clip.lockedItems.cutTime);
+    }
+    // 一旦存在手动切点或显式行时长，本句显示范围以片段当前实际持续长度 dur 为下限（保证用户设置的时间不被旧 visEnd 截短）
+    var hasAnyManualCut = (ov0.cutTime && Object.keys(ov0.cutTime).length > 0);
+    if (hasAnyManualCut || manualTotalDur != null) ov0.__lineDur = Math.max(dur, manualTotalDur || 0);
     if (clip.lockedItems && clip.lockedItems.cutTech && typeof clip.lockedItems.cutTech === 'object') {
       ov0.cutTech = Object.assign({}, ov0.cutTech || {}, JSON.parse(JSON.stringify(clip.lockedItems.cutTech)));
     }
@@ -137,9 +154,16 @@
     var ln = p.lines && p.lines[0];
     var srcEnd = base + sourceDur;
     if (ln) {
+      // 若用户手动设定了持续时长或切点时间（cutTime），把行显示终点扩展到允许的最大切点范围（受 sourceDur 约束）
+      var hasManualCt = ov0.cutTime && Object.keys(ov0.cutTime).length > 0;
+      if (hasManualCt || manualTotalDur != null) {
+        var spanEnd = Math.max(srcEnd, base + dur);
+        ln.end = spanEnd;
+        ln.visEnd = spanEnd;
+      }
       if (ln.end > srcEnd + 1e-3) {
-        ln.end = srcEnd;
-        if (ln.visEnd > srcEnd) ln.visEnd = srcEnd;
+        ln.end = Math.max(srcEnd, ln.visEnd || srcEnd);
+        if (ln.visEnd > ln.end) ln.visEnd = ln.end;
       }
       // 若引擎把显示终点拉得过短（最后一行 visEnd=min(e, s+max(3.6,...))），确保片段至少显示到 sourceDur（受 ends 限制）
       if (ln.visEnd < srcEnd - 1e-3) ln.visEnd = Math.min(srcEnd, Math.max(ln.visEnd, ln.start + Math.max(0.5, (srcEnd - ln.start))));
@@ -153,7 +177,8 @@
       return c;
     });
     local.duration = dur;
-    local.lines.forEach(function (l) { l.start -= base; l.end -= base; if (l.visEnd != null) l.visEnd -= base; });
+    // timelineToLocal 已经把 lines 的 start/end 平移了 -base；这里确保未平移的字段对齐，避免二次相减变成负值
+    local.lines.forEach(function (l) { if (l.start > 0.5 || base < 0.01) { l.start = Math.max(0, l.start - base); l.end = Math.max(l.start + 0.05, l.end - base); if (l.visEnd != null) l.visEnd = Math.max(l.start, l.visEnd - base); } else { l.start = 0; l.end = Math.min(dur, srcEnd - base); l.visEnd = l.end; } });
     return local;
   }
 

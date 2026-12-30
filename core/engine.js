@@ -3128,7 +3128,14 @@ J.plan = (project, audio) => {
       return;
     }
     const n = [...ln.text.replace(/\s+/g, '')].length;
-    const visEnd = Math.min(e, s + Math.max(3.6, n * 0.5 + 1.2));
+    let visEnd = Math.min(e, s + Math.max(3.6, n * 0.5 + 1.2));
+    // 手动指定镜头切点时间（cutTime）或行时长时，显示范围按手动范围扩展，避免镜头被 3.6s 上限挤回弹
+    if (ov.cutTime && typeof ov.cutTime === 'object' && Object.keys(ov.cutTime).some(k => ov.cutTime[k] != null && isFinite(+ov.cutTime[k]))) {
+      let maxCt = 0;
+      for (const ck in ov.cutTime) if (ov.cutTime[ck] != null && isFinite(+ov.cutTime[ck])) maxCt = Math.max(maxCt, +ov.cutTime[ck] + 0.44);
+      visEnd = Math.max(visEnd, s + maxCt);
+    }
+    if (ov.__lineDur != null && isFinite(+ov.__lineDur)) visEnd = Math.max(visEnd, s + Math.min(120, Math.max(0.4, +ov.__lineDur)));
     const D = visEnd - s;
     const validSnap = arr => Array.isArray(arr) && arr.length && arr.every(c => c && typeof c.utext === 'string' && ln.text.includes(c.utext.trim()) && J.LAYOUTS[c.layout]);
     const snapCuts = ov.lock && validSnap(ov.lockedCuts) ? ov.lockedCuts : (!ov.lock && validSnap(ov.keptCuts) ? ov.keptCuts : null);

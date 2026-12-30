@@ -81,7 +81,25 @@
   var _origParseLyrics = J.parseLyrics;
   if (typeof _origParseLyrics === 'function') {
     J.parseLyrics = function (raw) {
-      var picked = splitWordTags(raw);
+      // 酷我逐字歌词 JSON 行兜底清洗：{"t":毫秒,"c":[{"tx":"字"},...]} → [mm:ss.xx]纯文本，避免原始 JSON 上屏
+      var cleanRows = String(raw == null ? '' : raw).replace(/\r/g, '').split('\n').map(function (row) {
+        var tr = row.trim();
+        if (tr.charAt(0) === '{') {
+          try {
+            var obj = JSON.parse(tr);
+            if (obj && obj.c && Array.isArray(obj.c) && obj.c.length && obj.c.some(function (w) { return w && w.tx != null; })) {
+              var ms = Number(obj.t);
+              if (!isFinite(ms)) ms = Number(obj.c[0] && obj.c[0].t) || 0;
+              var mm = Math.floor(ms / 60000), ss = ((ms % 60000) / 1000).toFixed(2);
+              if (ss.length < 5) ss = '0' + ss;
+              var text = obj.c.map(function (w) { return w.tx != null ? w.tx : ''; }).join('');
+              return '[' + String(mm).padStart(2, '0') + ':' + ss + ']' + text;
+            }
+          } catch (e) {}
+        }
+        return row;
+      });
+      var picked = splitWordTags(cleanRows.join('\n'));
       var out = _origParseLyrics(picked.raw);
       if (out && out.lines && out.lines.length) {
         for (var i = 0; i < out.lines.length; i++) {

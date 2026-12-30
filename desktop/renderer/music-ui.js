@@ -254,6 +254,17 @@
     var rows = String(text || '').replace(/\r/g, '').split('\n');
     var out = []; var meta = {}; var others = {};
     rows.forEach(function (row) {
+        var tr = row.trim();
+        if (tr.charAt(0) === '{') {
+          try {
+            var obj = JSON.parse(tr);
+            if (obj && Array.isArray(obj.c) && obj.c.length) {
+              var ms = +obj.t || 0, mm = Math.floor(ms / 60000), ss = ((ms % 60000) / 1000).toFixed(2);
+              if (ss.length < 5) ss = '0' + ss;
+              row = '[' + mm + ':' + ss + ']' + obj.c.map(function (w) { return (w && w.tx) || ''; }).join('');
+            }
+          } catch (e) {}
+        }
       var tags = []; var rest = row; var t;
       var re = /^\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/;
       while ((t = rest.match(re))) { tags.push(+t[1] * 60 + parseFloat(t[2].replace(':', '.'))); rest = rest.slice(t[0].length); }
@@ -369,10 +380,19 @@
       // 歌词：使用已获取或立即获取
       var pLy = S.lyrics && S.lyricsSong === c ? Promise.resolve(S.lyrics) : bridge().lyrics({ provider: S.provider, song: c }).catch(function (e) { return { ok: false, error: e && e.message }; });
       return pLy.then(function (lr) {
-        var lrc = lr && lr.ok ? (lr.lrc || lr.lyrics || lr.mainText || '') : '';
-        if (typeof lrc === 'object') lrc = '';
-        var parsed = parseLrc(lrc);
-        var lines = parsed.lines;
+        var parsedArr = lr && Array.isArray(lr.lyrics) ? lr.lyrics : null;
+        var lines = [];
+        if (parsedArr && parsedArr.length && parsedArr[0] && typeof parsedArr[0].start === 'number') {
+          lines = parsedArr.map(function (l) {
+            var st = +l.start || 0, en = (l.end != null && isFinite(+l.end)) ? +l.end : st + 2.5;
+            return { start: st, end: Math.max(st + 0.15, en), text: String(l.text || l.fullText || '').trim(), words: Array.isArray(l.words) ? l.words : null };
+          }).filter(function (l) { return l.text.length > 0; });
+        } else {
+          var lrc = lr && lr.ok ? (lr.lrc || lr.lyrics || lr.mainText || '') : '';
+          if (typeof lrc === 'object') lrc = '';
+          var parsed = parseLrc(lrc);
+          lines = parsed.lines;
+        }
         var base = info.audioStart || 0;
         // 歌词时间原点：原曲 0 秒 → 映射到音频片段在时间线的位置（若源起点非 0，仍以源 0 为基准：偏移 = base - sourceStart）
         var offset = base - (info.clipStart || 0);

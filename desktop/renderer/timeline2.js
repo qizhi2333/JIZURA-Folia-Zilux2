@@ -255,6 +255,9 @@
     var totalH = 0;
     d.tracks.forEach(function (t) { totalH += (t.height || 44); });
     lanes.style.height = totalH + 'px';
+    // 明确设置轨道画布总宽度（含播放头余量），否则绝对定位子元素在放大后无法撑出足够的横向滚动区，scrollLeft 会被浏览器钳回 0
+    var contentW = Math.max(($('ntLanesViewport') ? $('ntLanesViewport').clientWidth : 0) + 80, secToPx(Math.max(readDocDuration(d), d.duration || 1)) + 160);
+    lanes.style.width = Math.ceil(contentW) + 'px';
     $('ntHeadList').style.height = totalH + 'px';
   }
   function laneTop(d, trackId) {
@@ -571,6 +574,10 @@
     ui.pxPerSec = Math.max(8, Math.min(600, v));
     ui.scrollX = Math.max(0, secToPx(centerT) - viewW / 2);
     renderAll();
+    // 真正同步 DOM 滚动位置（之前只改了 ui.scrollX 没改 viewport.scrollLeft，导致标尺线与轨道线错位）
+    if (viewport) viewport.scrollLeft = ui.scrollX;
+    ui.scrollX = viewport ? viewport.scrollLeft : ui.scrollX;
+    renderRuler(); updatePlayheads();
   }
   function fitAll() {
     var d = getDoc(); var dur = readDocDuration(d);
@@ -997,6 +1004,16 @@
       }
     });
   }
+  function openVisualTiming(clipId) {
+    if (!clipId) return;
+    if (global.NTMotionPanel) {
+      var dd0 = getDoc(), cc0 = global.NT && global.NT.clip(dd0, clipId);
+      if (cc0 && cc0.kind === 'preset' && global.NTMotionPanel.openPreset) global.NTMotionPanel.openPreset(clipId, { tab: 'time' });
+      else if (global.NTMotionPanel.openLyric) global.NTMotionPanel.openLyric(clipId, { tab: 'time' });
+      return;
+    }
+    if (global.JIZURA_CUT_TIMING) global.JIZURA_CUT_TIMING.open({ clipId: clipId });
+  }
   function openQuickPreset(c, atTrack) {
     closeQuick();
     var d = getDoc(); if (!d) return;
@@ -1018,7 +1035,8 @@
       (c ? '<button type="button" data-q="reroll" style="flex:1;padding:4px 8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.05);color:#e6e3dc;border-radius:4px;cursor:pointer">🎲 只重抽此块</button>' +
         '<button type="button" data-q="apply" style="flex:1;padding:4px 8px;border:none;background:#f5b544;color:#1a1409;font-weight:600;border-radius:4px;cursor:pointer">应用</button>' :
         '<button type="button" data-q="add" style="flex:1;padding:4px 8px;border:none;background:#f5b544;color:#1a1409;font-weight:600;border-radius:4px;cursor:pointer">添加 4 秒预设块</button>') +
-      '</div>';
+      '</div>' +
+      (c ? '<div style="display:flex;gap:6px;margin-top:6px"><button type="button" data-q="cutTime" style="flex:1;padding:5px 8px;border:1px solid rgba(139,123,240,.55);background:rgba(139,123,240,.16);color:#d7ceff;font-weight:600;border-radius:4px;cursor:pointer">⏱ 更改时间（可视化持续时长）</button></div>' : '');
     doc.body.appendChild(box); quickEl = box;
     var vw = global.innerWidth, vh = global.innerHeight;
     var rect = box.getBoundingClientRect();
@@ -1043,6 +1061,12 @@
       var b = e.target.closest('[data-q]'); if (!b || b.tagName !== 'BUTTON') return;
       var q = b.dataset.q;
       if (q === 'close') { closeQuick(); return; }
+      if (q === 'cutTime') {
+        var targetId = c.id; closeQuick();
+        // 派生预设块的 c.id 对应歌词片段；普通预设块直接按自身片段打开
+        openVisualTiming(targetId);
+        return;
+      }
       var eng = box.querySelector('[data-q="engine"]').value;
       var pid = box.querySelector('[data-q="preset"]').value;
       var seedInput = box.querySelector('[data-q="seed"]');
@@ -1358,9 +1382,7 @@
     html.push('<div class="nt-insp-btns"><button class="accent" data-act="reroll">🎲 只重抽此片段</button><button data-act="split">✂ 分割</button></div>');
     if (c.kind === 'lyric' || c.kind === 'preset' || c.kind === 'overlay' || c.kind === 'effect') {
       html.push('<div class="nt-insp-btns"><button data-act="openMotion" style="border-color:#8b7bf0;color:#c5bcff;font-weight:600">🎬 动画面板（可视化修改镜头）</button></div>');
-    }
-    if (c.kind === 'lyric' || c.kind === 'preset' || c.kind === 'overlay' || c.kind === 'effect') {
-      html.push('<div class="nt-insp-btns"><button data-act="motion" style="border-color:rgba(139,123,240,.65);color:#c5bcff;font-weight:600">🎬 动画面板（可视化修改）</button></div>');
+      html.push('<div class="nt-insp-btns"><button data-act="cutTime" style="border-color:rgba(245,210,122,.55);color:#f5d27a;font-weight:600;background:rgba(245,210,122,.08)">⏱ 更改时间（可视化持续时长）</button></div>');
     }
     html.push('<div class="nt-insp-btns"><button data-act="dup">⧉ 复制</button><button data-act="lock">' + (c.locked ? '🔓 解锁' : '🔒 锁定') + '</button><button class="danger" data-act="del">🗑 删除</button></div>');
     body.innerHTML = html.join('');
@@ -1418,6 +1440,8 @@
     }
   }
   function onInspClick(e) {
+    var cutTBtn = e.target.closest && e.target.closest('[data-act="cutTime"]');
+    if (cutTBtn) { e.preventDefault(); e.stopPropagation(); var sc0 = firstSelClip(); if (sc0) openVisualTiming(sc0.id); return; }
     var b = e.target.closest('button[data-act]'); if (!b) return;
     var act = b.dataset.act;
     if (act === 'reroll') cmdReroll();
@@ -1510,7 +1534,7 @@
     });
     // 若已有 plan，立即渲染
     if (A().state.plan) renderAll();
-    global.NTUI = { ui: ui, renderAll: renderAll, show: showDock, hide: hideDock, toggle: toggleDock, undo: undo, redo: redo,
+    global.NTUI = { ui: ui, renderAll: renderAll, openVisualTiming: openVisualTiming, show: showDock, hide: hideDock, toggle: toggleDock, undo: undo, redo: redo,
       getDoc: getDoc, stats: function () { return { tracks: getDoc().tracks.length, clips: getDoc().clips.length, sel: Object.keys(ui.sel).length }; },
       afterDraw: function () { updatePlayheads(); updateTimeLabel(); } };
     // 若 legacy 的 draw() 在修改时间轴后等待一帧：提供 afterDraw 钩子（重绘播放头/时间）

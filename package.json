@@ -1,7 +1,7 @@
 {
   "name": "jizura-desktop-mobile",
   "private": true,
-  "version": "2.2.4",
+  "version": "2.2.5",
   "description": "JIZURA 双端封装（Windows 桌面 Electron + 安卓 Capacitor），共享 core/ 引擎与控制器",
   "type": "module",
   "engines": {

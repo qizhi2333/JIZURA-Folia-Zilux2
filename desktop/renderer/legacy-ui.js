@@ -993,41 +993,120 @@ function renderLines() {
       S.lastSelLine = i;
     });
     const cutsEl = q('.cuts');
-    S.plan.cuts.filter(c => c.line === i && J.LAYOUTS[c.layout] && !J.LAYOUTS[c.layout].special).forEach((c, k) => {
+    const lineCuts = S.plan.cuts.filter(c => c.line === i && J.LAYOUTS[c.layout] && !J.LAYOUTS[c.layout].special);
+    const lineDurSpan = Math.max(0.3, ln.end - ln.start);
+    // 片段上已保存的手动切点（时间轴/可视化编辑器主数据源）优先用于显示，旧 project.overrides 兜底
+    const myClip = lineClipForIndex(i);
+    const clipCt = (myClip && myClip.lockedItems && myClip.lockedItems.cutTime) || null;
+    const effCt = Object.assign({}, o.cutTime || {}, clipCt || {});
+    // 同步把 effCt 写回 project.overrides 供引擎/渲染一致
+    lineCuts.forEach((c, k) => {
       const forced = o.cutLayouts && o.cutLayouts[k];
       const sel = document.createElement('select');
       sel.className = 'cut-lay pro-only' + (forced ? ' is-forced' : '');
       lazyLay(sel, forced || c.layout);
-      sel.title = `${c.text}｜${J.ENTER[c.enter].name} → ${J.EXIT[c.exit].name}`;
+      sel.title = `镜头 #${k + 1}：${c.text}｜${J.ENTER[c.enter].name} → ${J.EXIT[c.exit].name}`;
       sel.setAttribute('aria-label', `第 ${i + 1} 行第 ${k + 1} 个镜头的布局`);
       sel.style.borderColor = `hsla(${layoutHue(c.layout)},70%,58%,0.7)`;
-      sel.addEventListener('pointerdown', () => seek(c.start + Math.min(c.dur * 0.5, c.inDur + 0.05)));
-      sel.addEventListener('change', e => { setCutLayout(i, k, e.target.value); replan(); seek(c.start + Math.min(c.dur * 0.5, c.inDur + 0.05)); });
+      sel.addEventListener('change', e => { setCutLayout(i, k, e.target.value); replan(); });
       sel.dataset.k = String(k);
-      // 镜头の開始時刻 (詳細モード): the first cut starts with the line; the others can be typed (empty = automatic)
-      if (k > 0) {
-        const tIn = document.createElement('input');
-        const own = o.cutTime && o.cutTime[k] != null;
-        tIn.type = 'number'; tIn.step = '0.01'; tIn.min = '0'; tIn.className = 'cut-time pro-only mono' + (own ? ' is-forced' : '');
-        tIn.value = c.start.toFixed(2); tIn.title = own ? '此镜头的开始时间（手动）。清空即恢复自动' : '此镜头的开始时间（自动）。输入数值即可固定';
-        tIn.setAttribute('aria-label', `第 ${i + 1} 行 镜头 ${k + 1} 的开始时间`);
-        tIn.addEventListener('change', e => {
-          const v = parseFloat(e.target.value);
-          pushEdit();
-          const ct = Object.assign({}, (S.project.overrides[i] || {}).cutTime || {});
-          if (isFinite(v) && e.target.value !== '') ct[k] = +Math.max(0, v - ln.start).toFixed(3); else delete ct[k];
-          setOv(i, { cutTime: Object.keys(ct).length ? ct : undefined }); replan(); seek(Math.max(0, (isFinite(v) ? v : c.start)) + 0.001);
-        });
-        const pair = document.createElement('div'); pair.className = 'cut-pair';
-        pair.append(tIn, sel); cutsEl.appendChild(pair);
-      } else cutsEl.appendChild(sel);
+      const relStart = Math.max(0, c.start - ln.start);
+      const cutDur = k + 1 < lineCuts.length ? (lineCuts[k + 1].start - c.start) : (ln.end - c.start);
+      const readBounds = () => {
+        const b = [0];
+        for (let idx = 1; idx < lineCuts.length; idx++) b.push(effCt[idx] != null && isFinite(+effCt[idx]) ? +effCt[idx] : (lineCuts[idx].start - ln.start));
+        b.push(lineDurSpan);
+        return b;
+      };
+      const writeBounds = (b) => {
+        b[0] = 0; b[b.length - 1] = lineDurSpan;
+        for (let j = 1; j < b.length - 1; j++) {
+          const lo = b[j - 1] + 0.22, hi = lineDurSpan - (b.length - 1 - j) * 0.22;
+          b[j] = +(Math.max(lo, Math.min(b[j], Math.max(lo, hi)))).toFixed(3);
+        }
+        const ct = {};
+        for (let j = 1; j < b.length - 1; j++) ct[j] = b[j];
+        const cleanCt = Object.keys(ct).length ? ct : undefined;
+        pushEdit(); setOv(i, { cutTime: cleanCt });
+        syncCutTimingToClip(i, cleanCt, null); replan();
+      };
+      const applyLineDurChange = (rawDur) => {
+        const nextStart = i + 1 < S.plan.lines.length ? S.plan.lines[i + 1].start : (ln.start + 120);
+        const targetDur = +Math.min(Math.max(0.4, nextStart - ln.start - 0.08), Math.max(0.4, rawDur)).toFixed(3);
+        pushEdit();
+        const cleanCt = Object.keys(effCt).length ? Object.assign({}, effCt) : undefined;
+        setOv(i, { cutTime: cleanCt });
+        syncCutTimingToClip(i, cleanCt, targetDur); replan();
+      };
+      const tIn = document.createElement('input');
+      const ownT = k > 0 && effCt[k] != null;
+      tIn.type = 'number'; tIn.step = '0.05'; tIn.min = '0'; tIn.className = 'cut-time pro-only mono' + (ownT ? ' is-forced' : '');
+      tIn.value = relStart.toFixed(2);
+      tIn.title = k > 0 ? `镜头 #${k + 1} 距本行开始的秒数（本行绝对起点 ${ln.start.toFixed(2)}s）` : '第 1 个镜头从本行起点播放';
+      tIn.disabled = k === 0; tIn.style.opacity = k === 0 ? '0.45' : '1';
+      if (k > 0) tIn.addEventListener('change', e => {
+        const v = parseFloat(e.target.value); if (!isFinite(v)) return;
+        const b = readBounds(); b[k] = Math.max(0.2, v); writeBounds(b);
+      });
+      const dIn = document.createElement('input');
+      const ownD = (k < lineCuts.length - 1 && effCt[k + 1] != null) || k === lineCuts.length - 1 && !!(myClip && Math.abs((myClip.sourceDuration || 0) - lineDurSpan) > 0.02);
+      dIn.type = 'number'; dIn.step = '0.05'; dIn.min = '0.2'; dIn.className = 'cut-dur pro-only mono' + (ownD ? ' is-forced' : '');
+      dIn.value = cutDur.toFixed(2);
+      dIn.title = `镜头 #${k + 1} 持续多少秒${k === lineCuts.length - 1 ? '（最后一个镜头，修改它会调整本句总时长）' : ''}`;
+      dIn.addEventListener('change', e => {
+        const v = parseFloat(e.target.value);
+        if (!isFinite(v) || e.target.value === '') { dIn.value = cutDur.toFixed(2); return; }
+        if (k >= lineCuts.length - 1) { applyLineDurChange(v); return; }
+        const b = readBounds(); b[k + 1] = b[k] + Math.max(0.2, v); writeBounds(b);
+      });
+      const pair = document.createElement('div'); pair.className = 'cut-pair';
+      pair.title = `镜头 #${k + 1}：左=距行首开始(s)，右=持续时长(s)`;
+      const tag = document.createElement('span'); tag.className = 'cut-pair-k'; tag.textContent = '#' + (k + 1);
+      pair.append(tag, tIn, dIn, sel); cutsEl.appendChild(pair);
     });
+    if (lineCuts.length) {
+      const tb = document.createElement('button');
+      tb.type = 'button'; tb.className = 'icon ghost ct-visual pro-only'; tb.textContent = '⏱';
+      tb.title = '可视化调整本行各镜头的持续时长 / 切分';
+      tb.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openLineCutTiming(i); });
+      cutsEl.appendChild(tb);
+    }
     // T02 补丁③：桌面无手机版「点行展开」行为
     ol.appendChild(li); S.lineEls.push(li);
   });
   $('linesInfo').textContent = `${S.plan.lines.length} 行 / ${S.plan.cuts.length} 个镜头`;
   syncRangeUI();
 }
+
+window.__jzRenderLegacyLines = renderLines;
+function lineClipForIndex(i) {
+  const doc = S.timeline; if (!doc || !window.NT) return null;
+  const clips = (doc.clips || []).filter(c => c.kind === 'lyric').sort((a, b) => a.start - b.start);
+  const ln = S.plan && S.plan.lines && S.plan.lines[i];
+  if (!ln) return clips[i] || null;
+  return clips.find(c => ln.clipId && c.id === ln.clipId) || clips[i] || null;
+}
+function syncCutTimingToClip(i, cutTimeObj, totalDur) {
+  try {
+    const N = window.NT, A = window.JIZURA_APP; if (!N || !A || !A.state.timeline) return;
+    const clip = lineClipForIndex(i); if (!clip) return;
+    const li = Object.assign({}, clip.lockedItems || {});
+    if (cutTimeObj) li.cutTime = JSON.parse(JSON.stringify(cutTimeObj)); else delete li.cutTime;
+    let next = N.updateClip(A.state.timeline, clip.id, { lockedItems: li });
+    if (totalDur != null && isFinite(totalDur)) {
+      const td = +totalDur;
+      next = N.updateClip(next, clip.id, { end: +(clip.start + td).toFixed(3), sourceDuration: +td.toFixed(3) });
+      A.state.__ntSyncedProjectLyrics = S.project.lyrics;
+    }
+    if (A.actions.ntSetDoc) A.actions.ntSetDoc(next, { autosave: true });
+  } catch (e) { console.warn('[line cutTime sync]', e); }
+}
+function openLineCutTiming(i) {
+  const clip = lineClipForIndex(i);
+  if (window.JIZURA_CUT_TIMING && clip) window.JIZURA_CUT_TIMING.open({ clipId: clip.id });
+  else toast('无法定位该行的时间轴片段');
+}
+window.JIZURA_LINE_TIMING = { open: openLineCutTiming, syncToClip: syncCutTimingToClip };
 
 /* ---------------- 行から歌詞を直す ---------------- */
 // the lyrics text is the source: a plan line knows the row it came from (ln.src); LRC time tags on that row are kept
@@ -1899,11 +1978,7 @@ async function runExport(kind) {
     try {
       const hnd = await window.showSaveFilePicker({ suggestedName: baseName() + rangeSuffix() + '.mp4', types: [{ description: 'MP4', accept: { 'video/mp4': ['.mp4'] } }] });
       file = await hnd.createWritable(); fileName = hnd.name;
-    } catch (e) {
-      if (e && e.name === 'AbortError') return;
-      toast('保存位置选择失败（' + (e && e.message ? e.message : e) + '），已改为渲染完成后自动弹保存框');
-      kind = 'mp4';
-    }
+    } catch (e) { if (e && e.name === 'AbortError') return; toast('无法打开保存位置：' + (e && e.message ? e.message : e)); return; }
   }
   pause();
   const ac = new AbortController(); S.exporting = ac;
@@ -1913,7 +1988,6 @@ async function runExport(kind) {
   boxes.forEach(b => { b.hidden = false; b.querySelector('.exp-bar').style.width = '0%'; });
   setText('准备中…');
   EXP_BTNS.forEach(id => { $(id).disabled = true; });
-  const _ba = $('btnAlphaVideo'); if (_ba) _ba.disabled = true;
   const onProgress = (p, m) => { boxes.forEach(b => { b.querySelector('.exp-bar').style.width = (p * 100).toFixed(1) + '%'; }); setText(m); };
   const t0 = performance.now();
   boxes.forEach(b => { const sh = b.querySelector('.exp-share'); if (sh) sh.hidden = true; });
@@ -1925,12 +1999,7 @@ async function runExport(kind) {
     await J.ensureFonts(S.project.lyrics + (S.project.title || '') + (S.project.artist || '') + HUD_CHARS, J.fontsOfPlan(S.plan));
     const lost = J.missingUserFonts(J.fontsOfPlan(S.plan).concat(Object.values(S.project.fonts || {})));
     if (lost.length) throw new Error(`导入的字体（${[...new Set(lost)].join('、')}）不在此浏览器中，已停止导出。请在“字体”重新导入同一个文件，或选择其他字体`);
-    if (String(kind).indexOf('alpha:') === 0) {
-      const fmt = kind.slice(6);
-      const r = await J.exportTransparentVideo({ plan: S.plan, project: proj, audio: S.project.includeAudio !== false ? S.audio : null, format: fmt, onProgress, signal: ac.signal, range: exportRange() });
-      txt.textContent = r.declined ? '已取消保存（透明视频已编码）' : (r.saved ? ('透明视频已保存：' + (r.path || '') + '（已为你打开所在文件夹）') : '透明视频已导出');
-      txt.textContent += ` · 耗时 ${((performance.now() - t0) / 1000).toFixed(0)}秒`;
-    } else if (kind === 'mp4' || kind === 'mp4file') {
+    if (kind === 'mp4' || kind === 'mp4file') {
       const plan = S.plan, range = exportRange(), span = J.exportSpan(plan, range);
       const r = await J.exportMP4({ plan, project: proj, audio: S.project.includeAudio !== false ? S.audio : null, quality: S.project.quality || 'high', onProgress, signal: ac.signal, range, file });
       file = null;
@@ -1959,7 +2028,6 @@ async function runExport(kind) {
   } finally {
     S.exporting = null; S.need = true;
     EXP_BTNS.forEach(id => { $(id).disabled = false; });
-    const _ba2 = $('btnAlphaVideo'); if (_ba2) _ba2.disabled = false;
     try { if (wake) await wake.release(); } catch (e) {}
     codecNote();
   }
@@ -2334,7 +2402,6 @@ function bind() {
   $('btnPNG').addEventListener('click', () => runExport('png'));
   $('btnPNGA').addEventListener('click', () => runExport('pnga'));
   $('btnPNGL').addEventListener('click', () => runExport('pngl'));
-  const ba = $('btnAlphaVideo'); if (ba) ba.addEventListener('click', () => { const v = ($('outAlphaFmt') && $('outAlphaFmt').value) || 'webm-vp9'; runExport(v === 'png-seq' ? 'pnga' : 'alpha:' + v); });
   $('ePNG').addEventListener('click', () => runExport('png'));
   $('ePNGA').addEventListener('click', () => runExport('pnga'));
   $('ePNGL').addEventListener('click', () => runExport('pngl'));

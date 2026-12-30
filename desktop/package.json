@@ -1,7 +1,7 @@
 {
   "name": "@jizura/desktop",
   "private": true,
-  "version": "2.2.4",
+  "version": "2.2.5",
   "description": "JIZURA 桌面端（Electron 壳 + 落盘桥 + 原三列 UI 适配）",
   "main": "main.js",
   "scripts": {

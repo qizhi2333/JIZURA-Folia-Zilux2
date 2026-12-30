@@ -486,7 +486,9 @@
         try {
           var lcs = NT.lyricClipsOf(ensureDoc(state)), c = lcs[lyricIdxOfPlan(i)];
           if (c && isFinite(dur) && dur > 0.05) {
-            state.timeline = NT.setDuration(state.timeline, c.id, dur);
+            var td = NT.setDuration(state.timeline, c.id, dur);
+            state.timeline = NT.updateClip(td, c.id, { sourceDuration: round3Safe(dur) });
+            state.__ntSyncedProjectLyrics = state.project.lyrics; // 行时长改走片段同步，不重建 LRC 时间戳
             state.__ntSyncedClipSig = lyricClipsSig(state.timeline);
             A.actions.replan();
           }
