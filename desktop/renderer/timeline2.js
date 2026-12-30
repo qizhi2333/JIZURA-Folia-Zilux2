@@ -62,6 +62,7 @@
   }
   function stateTime() { var s = appState(); return s ? s.t || 0 : 0; }
   function snapshot(d) { return JSON.stringify(d); }
+  function round3Time(v) { return Math.round(v * 1000) / 1000; }
 
   /* ------------------------------------------------------------------ 历史（撤销/重做） */
   function pushUndo(prevDoc) {
@@ -374,36 +375,36 @@
     return map;
   }
 
+  var waveCacheKey = '', waveCacheCanvas = null;
   function renderClips() {
     var d = getDoc(); if (!d) return;
     var lanes = $('ntLanes'); if (!lanes) return;
-    // 移除旧片段
-    Array.prototype.slice.call(lanes.querySelectorAll('.nt-clip')).forEach(function (n) { n.remove(); });
+    // 拖动期间标记：只让增量更新跳过无关轨道，正常 renderClips 做增量复用
     var totalW = Math.max(secToPx(d.duration) + 240, $('ntStage').clientWidth || 600);
-    $('ntLanes').style.width = totalW + 'px';
+    lanes.style.width = totalW + 'px';
     var sNow = appState();
     var secMap = buildSectionMap(sNow);
+    var wantIds = Object.create(null);
     d.tracks.forEach(function (t) {
       var lane = lanes.querySelector('.nt-lane[data-track-id="' + cssEsc(t.id) + '"]');
       if (!lane) return;
       lane.classList.toggle('locked-track', !!t.locked);
       lane.classList.toggle('hidden-track', !!t.hidden && t.kind !== 'audio');
       lane.classList.toggle('muted-track', !!t.muted);
-      // 波形
       if (t.kind === 'audio' && !t.hidden) drawLaneWaveform(lane, t, d, totalW);
+      // 已有片段节点索引
+      var existing = Object.create(null);
+      Array.prototype.slice.call(lane.querySelectorAll('.nt-clip')).forEach(function (el) {
+        existing[(el.dataset.derived === '1' ? 'd:' : 'c:') + el.dataset.clipId] = el;
+      });
       d.clips.forEach(function (c) {
-        if (c.trackId !== t.id) return;
-        if (t.hidden && t.kind !== 'audio') return;
-        var el = doc.createElement('div');
-        el.className = 'nt-clip kind-' + c.kind + (ui.sel[c.id] ? ' selected' : '') + ((c.locked || t.locked) ? ' locked' : '');
-        el.dataset.clipId = c.id; el.dataset.trackId = t.id;
-        el.style.left = secToPx(c.start) + 'px';
-        el.style.width = Math.max(6, secToPx(c.end - c.start) - 1) + 'px';
+        if (c.trackId !== t.id || (t.hidden && t.kind !== 'audio')) return;
+        var key = 'c:' + c.id; wantIds[key] = true;
+        var el = existing[key];
         var small = c.kind === 'lyric' ? '<small>' + fmt(c.end - c.start) + '</small>' : '';
         var extra = '';
         if (c.kind === 'lyric') {
-          var ops = presetsOverlapping(d, c);
-          var info = actualInfoOf(secMap[c.id]);
+          var ops = presetsOverlapping(d, c), info = actualInfoOf(secMap[c.id]);
           if (ops.length) {
             var names = ops.map(function (x) { return '✦ ' + clipLabel(x); });
             extra += '<span class="nt-clip-pv" title="' + escapeHtml('此段歌词叠加的预设：' + ops.map(function (x) { return clipLabel(x) + '（' + presetDesc(x) + '）'; }).join('；')) + '">' + escapeHtml(names[0]) + (names.length > 1 ? ' +' + (names.length - 1) : '') + '</span>';
@@ -413,17 +414,26 @@
             extra += '<span class="nt-clip-pv actual" title="' + escapeHtml(actualTips(info)) + '">' + escapeHtml(summary || '自动预设') + '</span>';
           }
         }
-        el.title = (c.kind === 'lyric')
-          ? (clipLabel(c) + (extra ? ' — ' + (secMap[c.id] ? actualSummary(actualInfoOf(secMap[c.id])) : '') : ''))
-          : (c.kind === 'audio' ? clipLabel(c) : (clipLabel(c) + ' — ' + presetDesc(c)));
-        el.innerHTML = '<span class="nt-clip-label">' + escapeHtml(clipLabel(c)) + small + extra + '</span>' +
+        var html = '<span class="nt-clip-label">' + escapeHtml(clipLabel(c)) + small + extra + '</span>' +
           ((c.locked || t.locked) ? '<span class="nt-lock-badge">🔒</span>' : '') +
           '<div class="nt-handle l" data-handle="start"></div><div class="nt-handle r" data-handle="end"></div>';
-        lane.appendChild(el);
+        var title = (c.kind === 'lyric') ? (clipLabel(c) + (extra ? ' — ' + (secMap[c.id] ? actualSummary(actualInfoOf(secMap[c.id])) : '') : '')) : (c.kind === 'audio' ? clipLabel(c) : (clipLabel(c) + ' — ' + presetDesc(c)));
+        if (!el) {
+          el = doc.createElement('div');
+          el.dataset.clipId = c.id; el.dataset.trackId = t.id;
+          el.innerHTML = html;
+          lane.appendChild(el);
+        } else if (el.dataset.htmlSig !== String(html.length) || el.dataset.html !== html) {
+          el.innerHTML = html;
+        }
+        el.dataset.html = html; el.dataset.htmlSig = String(html.length);
+        el.className = 'nt-clip kind-' + c.kind + (ui.sel[c.id] ? ' selected' : '') + ((c.locked || t.locked) ? ' locked' : '');
+        el.style.left = secToPx(c.start) + 'px';
+        el.style.width = Math.max(6, secToPx(c.end - c.start) - 1) + 'px';
+        el.title = title;
+        delete existing[key];
       });
-      // 预设轨：显示每段歌词实际使用的镜头动画预设（派生只读块，双击可快捷修改该歌词的镜头/手法）
-      // 注意：不再叠在同一 lane 上覆盖手动 preset 块 —— 派生块画在 lane 的独立底层（lower half），
-      // 手动 preset 块在上层，若同一时间段两者都存在则只显示上层（手动）避免重叠。
+      // 派生预设信息块：复用节点
       if (t.kind === 'preset' && !t.hidden && d.tracks.filter(function (x) { return x.kind === 'preset'; })[0] && d.tracks.filter(function (x) { return x.kind === 'preset'; })[0].id === t.id) {
         var manual = d.clips.filter(function (c) { return c.trackId === t.id && c.kind === 'preset'; });
         var projNow = sNow && sNow.project || {};
@@ -434,38 +444,49 @@
             var zl = projNow.zilux2Mode || 'wenflash';
             var zDef = J && J() && J().ZILUX2 && J().ZILUX2.MODES[zl];
             lbl = 'Zilux2·' + ((zDef && zDef.name) || zl);
-            tips = 'Zilux2 歌词动画（整曲统一渲染）\n模式：' + lbl + '\n点「Zilux2 随机」或顶部预设按钮切换';
+            tips = 'Zilux2 歌词动画（整曲统一渲染）';
           } else if (isFoliaOrig) {
             var fm = global.FOLIA_ORIG ? global.FOLIA_ORIG.resolveMode(projNow.foliaMode || 'sonnet') : (projNow.foliaMode || 'sonnet');
-            var fmodes = { sonnet: '商籁', tempera: '拼贴', lumiere: '绘光', hanabi: '花火', pendolo: '时计', diorama: '镜台', partita: '云阶', cadenza: '心象', cappella: '群唱', claddagh: '环誓', fume: '浮名', monet: '莫奈', classic: '经典', still: '静帧', tilt: '倾斜' };
-            var jj = J && J(); var pn = jj && jj.FOLIA && jj.FOLIA.PALETTES && jj.FOLIA.PALETTES[projNow.foliaPalette];
-            lbl = 'Folia·' + (fmodes[fm] || fm) + (pn ? ' · ' + pn.name : '');
-            tips = '原版 Folia 渲染（全曲统一模式）\n模式：' + fm + (pn ? ' · 调色板：' + pn.name : '');
+            lbl = 'Folia·' + (fm || 'sonnet');
           } else {
             var info = actualInfoOf(secMap[lc.id]); if (!info) return;
-            lbl = actualSummary(info);
-            tips = actualTips(info);
+            lbl = actualSummary(info); tips = actualTips(info);
           }
-          var overlappedManual = manual.some(function (m) { return m.start < lc.end - 1e-3 && lc.start < m.end - 1e-3; });
-          if (overlappedManual) return; // 手动预设块优先，同区间不重复绘制
-          var del = doc.createElement('div');
+          if (manual.some(function (m) { return m.start < lc.end - 1e-3 && lc.start < m.end - 1e-3; })) return;
+          var key2 = 'd:' + lc.id; wantIds[key2] = true;
+          var del = existing[key2];
+          var html2 = '<span class="nt-clip-label">✦ ' + escapeHtml(lbl) + '</span>';
+          if (!del) { del = doc.createElement('div'); del.dataset.clipId = lc.id; del.dataset.derived = '1'; lane.appendChild(del); }
+          del.dataset.trackId = t.id;
+          if (del.dataset.html !== html2) { del.innerHTML = html2; del.dataset.html = html2; }
           del.className = 'nt-clip kind-preset derived' + (ui.sel[lc.id] ? ' selected' : '');
-          del.dataset.derived = '1'; del.dataset.clipId = lc.id; del.dataset.trackId = t.id;
           del.style.left = secToPx(lc.start) + 'px';
           del.style.width = Math.max(6, secToPx(lc.end - lc.start) - 1) + 'px';
           del.style.top = 'auto'; del.style.bottom = '4px'; del.style.height = '46%';
           del.title = '歌词实际镜头预设（双击快捷修改）\n' + tips;
-          del.innerHTML = '<span class="nt-clip-label">✦ ' + escapeHtml(lbl) + '</span>';
-          lane.appendChild(del);
+          delete existing[key2];
         });
       }
+      // 删除该轨道下已不存在的片段节点（兼容跨轨移动或删除）
+      Object.keys(existing).forEach(function (k) { if ((!wantIds[k] || existing[k].dataset.trackId !== t.id) && existing[k].parentNode) existing[k].parentNode.removeChild(existing[k]); });
+    });
+    // 清理不在当前轨道上的其它轨道片段
+    Array.prototype.slice.call(lanes.querySelectorAll('.nt-clip')).forEach(function (el) {
+      var key = (el.dataset.derived === '1' ? 'd:' : 'c:') + el.dataset.clipId;
+      if (!wantIds[key]) el.remove();
     });
     updateEmptyHint();
+  }
+  function syncSelectionDOM() {
+    var lanes = $('ntLanes'); if (!lanes) return;
+    lanes.querySelectorAll('.nt-clip').forEach(function (el) {
+      var id = el.dataset.clipId, on = !!ui.sel[id];
+      if (el.classList.contains('selected') !== on) el.classList.toggle('selected', on);
+    });
   }
   function cssEsc(s) { return String(s).replace(/["\\]/g, '\\$&'); }
   function validPeaks(p) { return p && typeof p.length === 'number' && p.length > 4; }
   function drawLaneWaveform(lane, t, d, totalW) {
-    var old = lane.querySelector('canvas.nt-lane-wave'); if (old) old.remove();
     var s = appState(); if (!s) return;
     var aClips = (NT.audioClipsOf ? NT.audioClipsOf(d) : d.clips.filter(function (c) { return c.kind === 'audio'; }));
     var span = 0; aClips.forEach(function (c) { if (c.end > span) span = c.end; });
@@ -476,25 +497,28 @@
       if (!peaks) peaks = a0.peaks;
       if (a0.duration && span && Math.abs(a0.duration - span) < Math.max(1, span * 0.15)) { peaks = a0.peaks; break; }
     }
-    if (!peaks || !peaks.length) return;
-    var cv = doc.createElement('canvas'); cv.className = 'nt-lane-wave';
-    var w = Math.min(16000, Math.max(100, Math.round(secToPx(d.duration))));
-    var h = t.height || 64;
+    var old = lane.querySelector('canvas.nt-lane-wave');
+    if (!peaks || !peaks.length) { if (old) old.remove(); return; }
+    var w = Math.min(16000, Math.max(100, Math.round(secToPx(d.duration)))), h = t.height || 64;
+    var key = [peaks.length, peaks[0], peaks[(peaks.length >> 1)], peaks[peaks.length - 1], d.duration.toFixed(3), ui.pxPerSec.toFixed(2), w, h, t.muted, TH().wave].join('|');
+    if (old && lane.dataset.wfKey === key) return;
+    lane.dataset.wfKey = key;
+    if (!old) { old = doc.createElement('canvas'); old.className = 'nt-lane-wave'; lane.appendChild(old); }
     var dpr = Math.min(2, global.devicePixelRatio || 1);
-    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    cv.style.width = w + 'px'; cv.style.height = h + 'px';
-    cv.style.opacity = t.muted ? '0.35' : '';
-    var x = cv.getContext('2d'); x.scale(dpr, dpr);
+    if (old.width !== Math.round(w * dpr) || old.height !== Math.round(h * dpr)) { old.width = Math.round(w * dpr); old.height = Math.round(h * dpr); }
+    old.style.width = w + 'px'; old.style.height = h + 'px';
+    old.style.opacity = t.muted ? '0.35' : '';
+    var x = old.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    x.clearRect(0, 0, w, h);
     var n = peaks.length;
+    x.fillStyle = TH().wave;
     for (var px = 0; px < w; px += 2) {
       var tt = px / ui.pxPerSec;
       var idx = Math.floor(tt / Math.max(0.001, d.duration) * n);
       var v = Number(peaks[Math.min(n - 1, Math.max(0, idx))]) || 0;
       var hh = Math.max(1.2, Math.min(h - 8, v * (h - 10)));
-      x.fillStyle = TH().wave;
       x.fillRect(px, (h - hh) / 2, 1.4, hh);
     }
-    lane.appendChild(cv);
   }
   function updateEmptyHint() {
     var d = getDoc(); var el = $('ntEmpty'); if (!el || !d) return;
@@ -716,7 +740,7 @@
       }
       ui._lastClick = { id: 'd:' + src.id, t: nowD, x: e.clientX, y: e.clientY };
       ui.sel = Object.create(null); ui.sel[src.id] = true; ui.lastSel = src.id;
-      renderClips(); renderInspector();
+      syncSelectionDOM(); renderInspector();
       e.preventDefault(); e.stopPropagation(); return;
     }
     var c = NT.clip(d, clipEl.dataset.clipId); if (!c) return;
@@ -732,9 +756,9 @@
     ui._lastClick = { id: c.id, t: now, x: e.clientX, y: e.clientY };
     var additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (!additive && !ui.sel[c.id]) { ui.sel = Object.create(null); }
-    if (additive && ui.sel[c.id]) { delete ui.sel[c.id]; if (ui.lastSel === c.id) ui.lastSel = null; renderClips(); renderInspector(); return; }
+    if (additive && ui.sel[c.id]) { delete ui.sel[c.id]; if (ui.lastSel === c.id) ui.lastSel = null; syncSelectionDOM(); renderInspector(); return; }
     ui.sel[c.id] = true; ui.lastSel = c.id;
-    renderClips(); renderInspector();
+    syncSelectionDOM(); renderInspector();
     var handle = e.target.closest('.nt-handle');
     if (c.locked || (track && track.locked)) { return; }
     var dragIds = Object.keys(ui.sel);
@@ -744,67 +768,117 @@
     dragIds.forEach(function (id) { var cc = NT.clip(d, id); if (cc && !cc.locked) orig[id] = { start: cc.start, end: cc.end, sourceStart: cc.sourceStart }; });
     var startX = e.clientX, startY = e.clientY;
     var startDoc = d;
-    var lanesRect = $('ntLanes').getBoundingClientRect();
     var origTrackY = track ? laneTop(d, track.id) : 0;
-    var moved = false;
-    var latestDoc = d;
-    helperGrab(e);
+    var moved = false, latestDoc = d, rafId = 0, pendingPreview = false;
+    // 浮动秒数提示气泡（GPU 变换跟随鼠标，不触发重排）
+    var badge = doc.getElementById('ntDragBadge');
+    if (!badge) {
+      badge = doc.createElement('div'); badge.id = 'ntDragBadge';
+      badge.style.cssText = 'position:fixed;z-index:9600;pointer-events:none;padding:4px 10px;border-radius:6px;background:rgba(20,22,30,.92);border:1px solid rgba(139,123,240,.65);color:#f5d27a;font:12px ui-monospace,Consolas,monospace;display:none;box-shadow:0 4px 16px rgba(0,0,0,.45)';
+      doc.body.appendChild(badge);
+    }
+    // 记录当前拖拽片段对应 DOM 节点引用（直接改 style，不经过 renderClips）
+    var dragEls = [];
+    Object.keys(orig).forEach(function (id) {
+      var el = doc.querySelector('#ntLanes .nt-clip[data-clip-id="' + cssEsc(id) + '"]:not([data-derived="1"])') || lanesElFor(id);
+      if (el) dragEls.push({ id: id, el: el });
+    });
+    // 派生块跟随歌词块同步移动
+    var derivedEl = doc.querySelector('#ntLanes .nt-clip[data-derived="1"][data-clip-id="' + cssEsc(c.id) + '"]');
+
+    function lanesElFor(id) { return doc.querySelector('#ntLanes .nt-clip[data-clip-id="' + cssEsc(id) + '"]'); }
+    function setElsVisual(patchMap) {
+      dragEls.forEach(function (it) {
+        var p = patchMap[it.id]; if (!p) return;
+        it.el.style.left = secToPx(p.start) + 'px';
+        it.el.style.width = Math.max(6, secToPx(p.end - p.start) - 1) + 'px';
+        if (p.trackId) {
+          var lane = doc.querySelector('#ntLanes .nt-lane[data-track-id="' + cssEsc(p.trackId) + '"]');
+          if (lane && it.el.parentNode !== lane) lane.appendChild(it.el);
+        }
+      });
+      if (derivedEl && mode === 'move' && patchMap[c.id]) {
+        derivedEl.style.left = secToPx(patchMap[c.id].start) + 'px';
+      }
+    }
+    function flushPreviewReplan() {
+      pendingPreview = false; rafId = 0;
+      if (!latestDoc || !appState()) return;
+      var s = appState();
+      // 预览帧仅同步内存 timeline 并做轻量编译（不触发行列表重建、音频重混或自动存档）
+      var prevTl = s.timeline;
+      s.timeline = latestDoc;
+      try { if (A().actions.replan) A().actions.replan({ preview: true }); } catch (e) { s.timeline = prevTl; }
+    }
     function move(ev) {
       var dxPx = ev.clientX - startX, dyPx = ev.clientY - startY;
       if (!moved && Math.abs(dxPx) < 2 && Math.abs(dyPx) < 2) return;
       moved = true;
       var dxS = pxToSec(dxPx);
-      var cur = startDoc;
+      var visualMap = Object.create(null), newTrackId = c.trackId;
       if (mode === 'move') {
         var lead = orig[c.id]; var newStart = Math.max(0, lead.start + dxS);
         newStart = snapTime(newStart, ui.sel, {});
         var delta = newStart - lead.start;
-        cur = NT.normalize(startDoc);
-        // 拖动到另一条轨道（同类型或兼容）：按 Y 位移判断最近轨道中心
-        var newTrackId = c.trackId;
-        var targetY = origTrackY + dyPx;
-        var best = null, bestD = 1e9;
+        var targetY = origTrackY + dyPx, best = null, bestD = 1e9;
         d.tracks.forEach(function (t) {
           var top = laneTop(d, t.id), mid = top + (t.height || 44) / 2;
           var dd = Math.abs(mid - (targetY + 10));
           if (dd < bestD && t.kind === c.kind && !t.locked) { bestD = dd; best = t; }
         });
         if (best && bestD < 60) newTrackId = best.id;
-        var next = Object.assign({}, cur, { clips: cur.clips.map(function (x) {
+        var nextClips = startDoc.clips.map(function (x) {
           if (!orig[x.id]) return x;
-          var o = orig[x.id]; var ns = Math.max(0, o.start + delta); var len = o.end - o.start;
-          // 源起点同步（音频/歌词保持相对源）：移动不改 sourceStart
-          var y = Object.assign({}, x, { start: ns, end: ns + len });
-          if (x.id === c.id && newTrackId !== c.trackId) y.trackId = newTrackId;
-          return y;
-        }) });
-        latestDoc = next;
+          var o = orig[x.id], ns = round3Time(Math.max(0, o.start + delta)), len = o.end - o.start;
+          var trId = x.id === c.id ? newTrackId : x.trackId;
+          visualMap[x.id] = { start: ns, end: ns + len, trackId: trId };
+          return Object.assign({}, x, { start: ns, end: ns + len, trackId: trId });
+        });
+        latestDoc = Object.assign({}, startDoc, { clips: nextClips });
       } else if (mode === 'trimL') {
-        var nt = orig[c.id].start + dxS;
-        nt = snapTime(nt, ui.sel, {});
-        cur = NT.trimClip(startDoc, c.id, 'start', nt);
-        // 裁左：sourceStart 同步推进（NT.trimClip 已处理）；歌词 sourceStart 作为源偏移
+        var nt = orig[c.id].start + dxS; nt = snapTime(nt, ui.sel, {});
+        var cur = NT.trimClip(startDoc, c.id, 'start', nt);
+        var preCL = NT.clip(cur, c.id);
+        if (preCL && preCL.kind === 'lyric') cur = NT.updateClip(cur, c.id, { sourceDuration: round3Time(preCL.end - preCL.start) });
         latestDoc = cur;
+        var nc = NT.clip(cur, c.id);
+        visualMap[c.id] = { start: nc.start, end: nc.end, trackId: c.trackId };
       } else if (mode === 'trimR') {
-        var ne = orig[c.id].end + dxS;
-        ne = snapTime(ne, ui.sel, {});
-        cur = NT.trimClip(startDoc, c.id, 'end', ne);
-        latestDoc = cur;
+        var ne = orig[c.id].end + dxS; ne = snapTime(ne, ui.sel, {});
+        var cur2 = NT.trimClip(startDoc, c.id, 'end', ne);
+        var preC = NT.clip(cur2, c.id);
+        if (preC && preC.kind === 'lyric') cur2 = NT.updateClip(cur2, c.id, { sourceDuration: round3Time(preC.end - preC.start) });
+        latestDoc = cur2;
+        var nc2 = NT.clip(cur2, c.id);
+        visualMap[c.id] = { start: nc2.start, end: nc2.end, trackId: c.trackId };
       }
-      // 节流重绘（直接改 state 以实时反馈但不入栈：用 ntSetDoc 无 autosave，历史在 up 时提交一次）
-      var s = appState(); if (!s) return;
-      s.timeline = latestDoc;
-      A().actions.replan();
+      // 1. 立即同步 GPU 位置与尺寸（纯 CSS，零重排零重编译，跟手流畅）
+      setElsVisual(visualMap);
+      // 2. 气泡显示当前时间信息
+      var infoC = visualMap[c.id] || { start: 0, end: 0 };
+      badge.style.display = 'block';
+      badge.style.left = Math.min((global.innerWidth || 1000) - 210, ev.clientX + 16) + 'px';
+      badge.style.top = Math.max(8, ev.clientY - 34) + 'px';
+      badge.textContent = (mode === 'move' ? '位置 ' : '时长 ') + (mode === 'move' ? infoC.start.toFixed(2) + 's' : (infoC.end - infoC.start).toFixed(2) + 's') + ' (' + fmt(infoC.start) + ' ~ ' + fmt(infoC.end) + ')';
+      // 3. 预览画面以 rAF 合并轻量更新（每个屏幕刷新帧最多一次，绝不排队积压）
+      if (!pendingPreview && typeof requestAnimationFrame === 'function') {
+        pendingPreview = true; rafId = requestAnimationFrame(flushPreviewReplan);
+      }
     }
     function up() {
-      global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up);
+      global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up); global.removeEventListener('pointercancel', up);
       document.body.style.cursor = '';
+      badge.style.display = 'none';
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      pendingPreview = false;
       if (moved && latestDoc !== startDoc) {
-        commitDoc(latestDoc, { });   // pushUndo(startDoc)
+        commitDoc(latestDoc, {});
+        renderAll();
+      } else {
+        renderAll();
       }
-      renderAll();
     }
-    global.addEventListener('pointermove', move); global.addEventListener('pointerup', up);
+    global.addEventListener('pointermove', move); global.addEventListener('pointerup', up); global.addEventListener('pointercancel', up);
     e.preventDefault(); e.stopPropagation();
   }
   function helperGrab(e) { e.preventDefault(); }
@@ -832,7 +906,7 @@
         if (cx1 >= l && cx0 <= l + w && cy1 >= t && cy0 <= t + h) sel[c.id] = true;
       });
       ui.sel = sel;
-      renderClips();
+      syncSelectionDOM();
     }
     function up() {
       global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up);

@@ -109,7 +109,8 @@
     return { kind: 'lyric', clip: clip, lineIdx: lineIdx, dur: clipDur, cuts: cuts, starts: cuts.map(function (c) { return c.start; }) };
   }
 
-  function applyLyricTiming(clipId, offsets, newTotalDur) {
+  function applyLyricTiming(clipId, offsets, newTotalDur, opts) {
+    opts = opts || {};
     var a = app(), N = NT();
     if (!a || !N || !a.state.timeline || !a.actions.ntSetDoc) return false;
     var d = a.state.timeline, clip = N.clip(d, clipId);
@@ -153,9 +154,16 @@
       } catch (e) {}
     }
     if (a.state) a.state.need = true;
+    if (opts.preview) {
+      // 拖动中轻量预览：不重建时间轴片段 DOM、不重建左侧行列表、不做磁盘自动保存
+      a.actions.ntSetDoc(next, { autosave: false, preview: true });
+      return true;
+    }
     a.actions.ntSetDoc(next, { autosave: true });
-    try { if (global.NTUI && global.NTUI.renderAll) global.NTUI.renderAll(); } catch (e) {}
-    try { if (global.__jzRenderLegacyLines) global.__jzRenderLegacyLines(); } catch (e) {}
+    if (!opts.silentUi) {
+      try { if (global.NTUI && global.NTUI.renderAll) global.NTUI.renderAll(); } catch (e) {}
+      try { if (global.__jzRenderLegacyLines) global.__jzRenderLegacyLines(); } catch (e) {}
+    }
     return true;
   }
 
@@ -182,8 +190,7 @@
     var patch = { start: ns, end: ne };
     if (c.kind === 'lyric') patch.sourceDuration = round3(ne - ns);
     var next = N.updateClip(d, clipId, patch);
-    a.actions.ntSetDoc(next, { autosave: true });
-    try { if (global.NTUI && global.NTUI.renderAll) global.NTUI.renderAll(); } catch (e) {}
+    a.actions.ntSetDoc(next, { autosave: false, preview: true });
     return true;
   }
 
@@ -234,13 +241,37 @@
     opts = opts || {};
     ensureCss();
     var state = { clipId: opts.clipId, selK: opts.selK || 0 };
+    // 拖动期间暂存的可视化预览数据（色块宽度/把手位置从草稿直接算，不等重编译结果）
+    var draftView = null, previewRaf = 0;
+    function queuePreviewTask(fn) {
+      if (previewRaf) return;
+      previewRaf = (global.requestAnimationFrame || function (cb) { return setTimeout(cb, 16); })(function () {
+        previewRaf = 0; fn();
+      });
+    }
+    function applyDraftVisual(starts, total) {
+      draftView = { starts: starts.slice(), total: total };
+      var segs = container.querySelectorAll('[data-ct-seg]');
+      for (var i = 0; i < segs.length && i < starts.length; i++) {
+        var en = i + 1 < starts.length ? starts[i + 1] : total;
+        var dur = Math.max(0.05, en - starts[i]);
+        segs[i].style.width = Math.max(0.5, dur / Math.max(0.3, total) * 100).toFixed(3) + '%';
+        var sp = segs[i].querySelector('span'); if (sp) sp.textContent = dur.toFixed(2) + 's';
+        var card = container.querySelector('[data-ct-card-dur="' + i + '"]'); if (card) card.textContent = dur.toFixed(2) + 's';
+      }
+      container.querySelectorAll('[data-ct-handle]').forEach(function (he) {
+        var hi = +he.getAttribute('data-ct-handle');
+        if (starts[hi] != null) he.style.left = 'calc(14px + (100% - 28px) * ' + (starts[hi] / Math.max(0.3, total)) + ')';
+      });
+      var tl = container.querySelector('[data-ct-total-label]'); if (tl) tl.textContent = total.toFixed(2) + 's';
+    }
 
     function render() {
       var it = computeCutsForClip(state.clipId);
       if (!it) { container.innerHTML = '<div style="padding:20px;color:#8d93a6">未找到对应片段，可能已被删除。</div>'; return; }
       if (state.selK >= it.cuts.length) state.selK = Math.max(0, it.cuts.length - 1);
       var isLyric = it.kind === 'lyric';
-      var total = it.dur;
+      var total = (draftView && draftView.total) || it.dur;
       var html = [];
       html.push('<div class="jz-ct-wrap" data-clip-id="' + esc(it.clip.id) + '">');
       html.push('<div class="jz-ct-top"><div><b style="font-size:13px">' + (isLyric ? '本句镜头持续时间可视化编辑' : '片段持续时间可视化编辑') + '</b>' +
@@ -318,54 +349,69 @@
       bind();
     }
 
-    function liveRefresh() {
-      var after = computeCutsForClip(state.clipId); if (!after) return;
-      var segs = container.querySelectorAll('[data-ct-seg]');
-      for (var i = 0; i < segs.length && i < after.cuts.length; i++) {
-        segs[i].style.width = Math.max(0.5, after.cuts[i].dur / after.dur * 100).toFixed(3) + '%';
-        var sp = segs[i].querySelector('span'); if (sp) sp.textContent = after.cuts[i].dur.toFixed(2) + 's';
+    function computeBounds(kind, value) {
+      var v = parseFloat(value); if (!isFinite(v)) return null;
+      var it = computeCutsForClip(state.clipId); if (!it || it.kind !== 'lyric') return null;
+      var starts = (draftView && draftView.starts ? draftView.starts : it.starts).slice(), total = (draftView && draftView.total) || it.dur;
+      if (kind === 'total') {
+        var ratio = v / Math.max(0.3, total); total = Math.max(0.4, v);
+        for (var i = 1; i < starts.length; i++) starts[i] = Math.round(starts[i] * ratio * 100) / 100;
+        return { starts: starts, total: total };
       }
-      container.querySelectorAll('[data-ct-handle]').forEach(function (he) {
-        var hi = +he.getAttribute('data-ct-handle');
-        if (after.starts[hi] != null) he.style.left = 'calc(14px + (100% - 28px) * ' + (after.starts[hi] / after.dur) + ')';
-      });
-      container.querySelectorAll('[data-ct-card-dur]').forEach(function (dv) {
-        var ci = +dv.getAttribute('data-ct-card-dur'); if (after.cuts[ci]) dv.textContent = after.cuts[ci].dur.toFixed(2) + 's';
-      });
-      var tl = container.querySelector('[data-ct-total-label]'); if (tl) tl.textContent = after.dur.toFixed(2) + 's';
+      if (kind === 'start') {
+        var lo = starts[state.selK - 1] + 0.22;
+        var newStart = Math.max(lo, v);
+        var shift = newStart - starts[state.selK];
+        for (var k = state.selK; k < starts.length; k++) starts[k] = round3(starts[k] + shift);
+        for (var j = 1; j < starts.length; j++) if (starts[j] < starts[j - 1] + 0.22) starts[j] = round3(starts[j - 1] + 0.22);
+        return { starts: starts, total: Math.max(total, total + Math.max(0, shift)) };
+      }
+      // dur：计算当前持续值，草稿模式下也遵守本句总长与下一句边界
+      var ks = starts[state.selK], durs = [];
+      for (var q = 0; q < starts.length; q++) durs.push(q + 1 < starts.length ? starts[q + 1] - starts[q] : total - starts[q]);
+      if (state.selK + 1 < starts.length) {
+        starts[state.selK + 1] = round3(ks + clamp(v, 0.2, Math.max(0.2, total - ks - (starts.length - 1 - state.selK) * 0.22)));
+        for (var j2 = state.selK + 2; j2 < starts.length; j2++) starts[j2] = round3(starts[j2 - 1] + Math.max(0.22, durs[j2 - 1]));
+        return { starts: starts, total: total };
+      }
+      return { starts: starts, total: Math.max(0.4, ks + Math.max(0.2, v)), isLast: true };
     }
 
     function commitField(kind, value, rerender) {
-      var v = parseFloat(value); if (!isFinite(v)) return;
-      var it = computeCutsForClip(state.clipId); if (!it || it.kind !== 'lyric') return;
+      // 基于当前真实已编译片段的 starts/total 做正式提交（draftView 的累计位移一次性写入）
+      var savedDraft = draftView; draftView = null;
+      var base = computeFieldBase(kind, value);
+      if (!base) return;
+      applyLyricTiming(state.clipId, base.starts, base.total);
+      draftView = null;
+      if (rerender) render();
+      void savedDraft;
+    }
+    function computeFieldBase(kind, value) {
+      // 以当前真实片段（重编译后的最新值）为基础；若 draftView 存在（滑块连续 input 后松手 change）则用 draftView 的最终值
+      if (draftView) return draftView;
+      var it = computeCutsForClip(state.clipId); if (!it || it.kind !== 'lyric') return null;
+      var v = parseFloat(value); if (!isFinite(v)) return null;
       var starts = it.starts.slice(), total = it.dur;
       if (kind === 'total') {
         var ratio = v / Math.max(0.3, total); total = Math.max(0.4, v);
         for (var i = 1; i < starts.length; i++) starts[i] = Math.round(starts[i] * ratio * 100) / 100;
-        applyLyricTiming(state.clipId, starts, total);
-      } else if (kind === 'start') {
-        var lo = starts[state.selK - 1] + 0.22;
-        var newStart = Math.max(lo, v);
-        var shift = newStart - starts[state.selK];
-        for (var k = state.selK; k < starts.length; k++) starts[k] = round3(Math.max(starts[k] + shift, starts[k]));
-        for (var j = 1; j < starts.length; j++) if (starts[j] < starts[j - 1] + 0.22) starts[j] = round3(starts[j - 1] + 0.22);
-        applyLyricTiming(state.clipId, starts, Math.max(total, total + Math.max(0, shift)));
-      } else if (kind === 'dur') {
-        // 顺延规则：当前镜头严格设为目标时长，后续镜头切点按原顺序顺延，最小 0.22s；总句长保持不变
-        var k = state.selK, ks = starts[k], durs = [];
-        for (var j = 0; j < starts.length; j++) {
-          durs.push(j + 1 < starts.length ? starts[j + 1] - starts[j] : total - starts[j]);
-        }
-        if (k + 1 < starts.length) {
-          starts[k + 1] = round3(ks + clamp(v, 0.2, Math.max(0.2, total - ks - (starts.length - 1 - k) * 0.22)));
-          for (var j2 = k + 2; j2 < starts.length; j2++) starts[j2] = round3(starts[j2 - 1] + Math.max(0.22, durs[j2 - 1]));
-        } else {
-          // 最后一个镜头改持续时长：在片段空间内调整，或显式扩展本句到下一行前
-          applyLyricTiming(state.clipId, starts, Math.max(0.4, ks + Math.max(0.2, v)));
-        }
-        if (k + 1 < starts.length) applyLyricTiming(state.clipId, starts, null);
+        return { starts: starts, total: total };
       }
-      if (rerender) render(); else liveRefresh();
+      if (kind === 'start') {
+        var lo = starts[state.selK - 1] + 0.22, newStart = Math.max(lo, v), shift = newStart - starts[state.selK];
+        for (var k = state.selK; k < starts.length; k++) starts[k] = round3(starts[k] + shift);
+        for (var j = 1; j < starts.length; j++) if (starts[j] < starts[j - 1] + 0.22) starts[j] = round3(starts[j - 1] + 0.22);
+        return { starts: starts, total: Math.max(total, total + Math.max(0, shift)) };
+      }
+      var ks = starts[state.selK], durs = [];
+      for (var q = 0; q < starts.length; q++) durs.push(q + 1 < starts.length ? starts[q + 1] - starts[q] : total - starts[q]);
+      if (state.selK + 1 < starts.length) {
+        starts[state.selK + 1] = round3(ks + clamp(v, 0.2, Math.max(0.2, total - ks - (starts.length - 1 - state.selK) * 0.22)));
+        for (var j2 = state.selK + 2; j2 < starts.length; j2++) starts[j2] = round3(starts[j2 - 1] + Math.max(0.22, durs[j2 - 1]));
+        return { starts: starts, total: total };
+      }
+      return { starts: starts, total: Math.max(0.4, ks + Math.max(0.2, v)) };
     }
 
     function bind() {
@@ -374,10 +420,12 @@
       root.querySelectorAll('[data-ct-pick], [data-ct-seg]').forEach(function (el) {
         el.addEventListener('click', function (e) {
           e.stopPropagation();
+          draftView = null;
           state.selK = +(el.getAttribute('data-ct-pick') || el.getAttribute('data-ct-seg'));
           render();
         });
       });
+      // 拖动黄色切点把手：本地草稿视觉 + rAF 轻量预览 + 松手单次正式提交
       root.querySelectorAll('[data-ct-handle]').forEach(function (hEl) {
         hEl.addEventListener('pointerdown', function (ev) {
           ev.preventDefault(); ev.stopPropagation();
@@ -389,51 +437,77 @@
             var target = clamp((me.clientX - tr.left) / Math.max(1, tr.width), 0, 1) * total;
             var lo = lastStarts[idx - 1] + 0.22, hi = (idx + 1 < lastStarts.length ? lastStarts[idx + 1] : total) - 0.22;
             lastStarts[idx] = Math.round(clamp(target, lo, Math.max(lo, hi)) * 100) / 100;
-            applyLyricTiming(state.clipId, lastStarts, total);
-            liveRefresh();
+            applyDraftVisual(lastStarts, total);
+            queuePreviewTask(function () { applyLyricTiming(state.clipId, lastStarts, total, { preview: true }); });
           };
           var up = function () {
-            global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up);
-            render();
+            global.removeEventListener('pointermove', move); global.removeEventListener('pointerup', up); global.removeEventListener('pointercancel', up);
+            applyLyricTiming(state.clipId, lastStarts, total);
+            draftView = null; render();
           };
-          global.addEventListener('pointermove', move); global.addEventListener('pointerup', up);
+          global.addEventListener('pointermove', move); global.addEventListener('pointerup', up); global.addEventListener('pointercancel', up);
         });
       });
+      // 滑块：input 只改草稿视觉 + rAF 轻量预览；change 才一次性落库重排并刷新一次 UI
       root.querySelectorAll('[data-ct-slider]').forEach(function (el) {
         var k = el.getAttribute('data-ct-slider');
         el.addEventListener('input', function () {
-          commitField(k, el.value, false);
-          var pair = root.querySelector('[data-ct-num="' + k + '"]'); if (pair) pair.value = Number(el.value).toFixed(2);
+          draftView = null;
+          var b = computeBounds(k, el.value);
+          if (b) {
+            draftView = b;
+            applyDraftVisual(b.starts, b.total);
+            var pair = root.querySelector('[data-ct-num="' + k + '"]'); if (pair) pair.value = Number(el.value).toFixed(2);
+            queuePreviewTask(function () { applyLyricTiming(state.clipId, b.starts, b.total, { preview: true }); });
+          }
         });
-        el.addEventListener('change', function () { commitField(k, el.value, true); });
+        el.addEventListener('change', function () {
+          commitField(k, el.value, true);
+        });
       });
       root.querySelectorAll('[data-ct-num]').forEach(function (el) {
         var k = el.getAttribute('data-ct-num');
-        el.addEventListener('change', function () { commitField(k, el.value, true); });
+        el.addEventListener('change', function () { draftView = null; commitField(k, el.value, true); });
       });
       root.querySelectorAll('[data-ct-step]').forEach(function (el) {
         el.addEventListener('click', function () {
           var it = computeCutsForClip(state.clipId); if (!it) return;
           var k = state.selK;
           var dur = k + 1 < it.starts.length ? it.starts[k + 1] - it.starts[k] : it.dur - it.starts[k];
-          commitField('dur', (dur + (+el.getAttribute('data-ct-step'))).toFixed(2), true);
+          draftView = null; commitField('dur', (dur + (+el.getAttribute('data-ct-step'))).toFixed(2), true);
         });
       });
+      // 非歌词片段块拖动：草稿视觉 + 松手提交
       function commitBlock() {
         var sEl = root.querySelector('[data-ct-bnum="start"]'), dEl = root.querySelector('[data-ct-bnum="dur"]');
         var st = parseFloat(sEl && sEl.value), du = parseFloat(dEl && dEl.value);
         if (!isFinite(st) || !isFinite(du)) return;
-        applyBlockTiming(state.clipId, st, st + Math.max(0.2, du));
+        applyBlockTimingFinal(state.clipId, st, st + Math.max(0.2, du));
         render();
+      }
+      function applyBlockTimingFinal(id, st, en) {
+        var a = app(), N = NT(); if (!a || !N) return;
+        var d = a.state.timeline;
+        var next = N.updateClip(d, id, { start: round3(Math.max(0, st)), end: round3(Math.max(st + 0.1, en)) });
+        a.actions.ntSetDoc(next, { autosave: true });
+        try { if (global.NTUI && global.NTUI.renderAll) global.NTUI.renderAll(); } catch (e) {}
       }
       root.querySelectorAll('[data-ct-bnum]').forEach(function (el) { el.addEventListener('change', commitBlock); });
       root.querySelectorAll('[data-ct-blk]').forEach(function (el) {
+        var previewFn = null;
         el.addEventListener('input', function () {
           var key = el.getAttribute('data-ct-blk');
           var pair = root.querySelector('[data-ct-bnum="' + key + '"]'); if (pair) pair.value = Number(el.value).toFixed(2);
           var sEl = root.querySelector('[data-ct-bnum="start"]'), dEl = root.querySelector('[data-ct-bnum="dur"]');
           var st = parseFloat(sEl.value), du = parseFloat(dEl.value);
-          if (isFinite(st) && isFinite(du)) applyBlockTiming(state.clipId, st, st + Math.max(0.2, du));
+          if (isFinite(st) && isFinite(du)) {
+            if (previewFn) clearTimeout(previewFn);
+            previewFn = setTimeout(function () {
+              var a = app(), N = NT(); if (!a || !N) return;
+              var next = N.updateClip(a.state.timeline, state.clipId, { start: round3(st), end: round3(st + Math.max(0.2, du)) });
+              a.actions.ntSetDoc(next, { autosave: false, preview: true });
+            }, 60);
+          }
         });
         el.addEventListener('change', commitBlock);
       });

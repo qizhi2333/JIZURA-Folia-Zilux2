@@ -144,6 +144,7 @@
 
   /* ------------------------------------------------------------- D. app 绑定 */
   var compileCache = typeof Map !== 'undefined' ? new Map() : null;
+  var basePlanCache = typeof Map !== 'undefined' ? new Map() : null;
   var lastCompiled = null;   // 最近一次编译结果（用于“启动期原生重规划”后的兜底恢复）
 
   /* ------------------------------------------------------------- 歌词双向同步
@@ -352,8 +353,29 @@
     }
     var origReplan = A.actions.replan;
     A.actions.replan = function () {
+      var callOpts = arguments[0];
+      var isPreview = !!(callOpts && callOpts.preview);
       try { ensureLyricsSyncedIntoTimeline(state); } catch (e) { console.warn('[nt] lyric sync failed', e); }
       var doc = ensureDoc(state);
+      if (isPreview) {
+        // 轻量预览重排：跳过音频混音、旧版行列表 DOM 重建与磁盘自动保存，仅做片段编译并标记画面重绘
+        if (doc && NT.compile && J) {
+          try {
+            state.__ntSyncedProjectLyrics = state.project.lyrics;
+            state.__ntSyncedClipSig = lyricClipsSig(doc);
+            var pOut = NT.compile(J, state.project, audioLikeFor(state), doc, { innerPlan: J.plan, cache: compileCache });
+            state.plan = pOut.plan;
+            try {
+              if (state.project.mode === 'folia' && J.FOLIA && J.FOLIA.attach) J.FOLIA.attach(state.plan, state.project);
+              if (state.project.mode === 'zilux2' && J.ZILUX2 && J.ZILUX2.attach) J.ZILUX2.attach(state.plan, state.project);
+              if (J.CUSTOM_BG && J.CUSTOM_BG.applyToPlan) J.CUSTOM_BG.applyToPlan(state.plan, state.project);
+            } catch (e) {}
+            state.timelineCompiled = pOut; lastCompiled = pOut; state.need = true;
+            if (A.view && typeof A.view.onTime === 'function') { try { A.view.onTime(state.t || 0); } catch (e) {} }
+            return state.plan;
+          } catch (e) {}
+        }
+      }
       // 音频：若已有源缓冲，按音频片段重新合成 state.audio（保持原始缓冲在 audioOriginal）
       if (state.audio && state.audio.buffer && !state.__ntOrigSaved) { state.audioOriginal = state.audio; state.__ntOrigSaved = true; }
       if (doc && !state.exporting && !state.__ntMixingLocalSwap && NT.audio && (state.audioOriginal || state.audio)) {
@@ -405,8 +427,9 @@
         try { syncProjectFromClips(state); } catch (e) {}
       }
       if (compileCache) compileCache.clear();
-      A.actions.replan();
-      if (!opts || opts.autosave !== false) { try { A.actions.autosave(); } catch (e) {} }
+      if (opts && opts.preview) A.actions.replan({ preview: true });
+      else A.actions.replan();
+      if (!opts || (opts.autosave !== false && !opts.preview)) { try { A.actions.autosave(); } catch (e) {} }
       return state.plan;
     };
     A.queries.ntDoc = function () { return state.timeline; };

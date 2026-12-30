@@ -293,7 +293,6 @@
     opts = opts || {};
     doc = NT.normalize(doc, { duration: project.timelineDuration || 1 });
     var planFn = opts.innerPlan || J.plan;
-    var basePlan = planFn(project, audioLike);
     var cache = opts.cache || null;
     var templateSig = JSON.stringify([
       project.style, project.mood, project.fx, project.enabled, project.colors, project.fonts,
@@ -301,6 +300,12 @@
       project.unify, project.centerFree, project.centerDir, project.extra, project.wa, project.horror,
       project.typo, project.kinetic, project.extra2, project.texttracks, project.includeAudio
     ]);
+    var baseKey = 'base|' + templateSig + '|' + (project.mode || '') + '|' + (project.seed || 0) + '|' + (project.overrides ? JSON.stringify(project.overrides) : '') + '|' + String(project.lyrics || '').length;
+    var basePlan = (cache && cache.get(baseKey)) || null;
+    if (!basePlan) {
+      basePlan = planFn(project, audioLike);
+      if (cache) cache.set(baseKey, basePlan);
+    }
     function sectionKey(kind, c) {
       return kind + '|' + templateSig + '|' + JSON.stringify([
         c.id, c.__cueIndex, c.seed, c.text, c.sourceStart, c.sourceDuration, c.start, c.end, c.wordTimes, c.lockedItems, c.preset, c.kind, (project.overrides && project.overrides[c.__cueIndex]) || null
@@ -330,8 +335,6 @@
         plan: basePlan
       }
     };
-    // gap 用的静音/无歌词节目单（仅在存在 lyric 片段时作为空隙兜底）
-    var gapDoc = NT.createEmpty(doc.duration);
     // 0) 歌词行：每个 lyric 片段编译为独立局部节目单
     var hasLyricSections = lyricClips.length > 0;
     var finalPlan = basePlan;
@@ -372,10 +375,14 @@
       timeline.sections.push({ id: c.id, kind: c.kind, start: c.start, end: c.end, plan: placed, local: local, clip: c, overlay: !isRepl });
     });
     timeline.sections.sort(function (a, b) { return a.start - b.start || (a.kind === 'lyric' && b.kind !== 'lyric' ? 1 : -1); });
-    // 记录空隙计划：空歌词 + 固定 seed 的 native plan；若该 plan 没有任何 cut，构造一个整段 interlude cut
+    // 记录空隙计划：空歌词 + 固定 seed 的 native plan；按样式签名缓存，避免每次重排都整曲重算一遍空 plan
     (function () {
-      var emptyProject = Object.assign({}, project, { lyrics: '', title: '', artist: '', mode: 'native', overrides: {}, timing: Object.assign({}, project.timing, { lineTimes: {}, lineDurations: {}, interludes: [] }) });
-      var gp = planFn(emptyProject, null);
+      var gapKey = 'gap|' + templateSig + '|' + (project.mode || 'native') + '|' + (project.zilux2Mode || '') + '|' + (project.seed || 0);
+      var gp = (cache && cache.get(gapKey)) || null;
+      if (!gp) {
+        var emptyProject = Object.assign({}, project, { lyrics: '', title: '', artist: '', mode: 'native', overrides: {}, timing: Object.assign({}, project.timing, { lineTimes: {}, lineDurations: {}, interludes: [] }) });
+        gp = planFn(emptyProject, null);
+      }
       gp.timeline = null;
       if (project.mode === 'zilux2' && J.ZILUX2 && J.ZILUX2.attach) { try { J.ZILUX2.attach(gp, project); } catch (e) {} }
       if (!gp.cuts || !gp.cuts.length) {
@@ -385,6 +392,7 @@
           scheme: 0, emph: false, words: [], note: null, treat: 'none', treatP: {}, bg: 'none', bgP: {}, cam: 'push', camP: {}, interlude: true, custom: true
         }];
       }
+      if (cache && !cache.has(gapKey)) cache.set(gapKey, gp);
       timeline.gapPlan = gp;
     })();
     // 3) 最终 plan：把各 section 的 cuts/events/lines 合并进一份顶 level 结构（供既有渲染/导出/预览无改动地消费）

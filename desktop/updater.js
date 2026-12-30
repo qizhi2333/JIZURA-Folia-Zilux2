@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, ipcMain, BrowserWindow, shell } = require('electron');
+const { app, ipcMain, BrowserWindow, shell, net } = require('electron');
 
 let cfgFile = null;
 function getCfgFile() {
@@ -32,14 +32,14 @@ let state = { status: 'idle', percent: 0, version: '', currentVersion: currentAp
 
 function flagPath() { return path.join(app.getPath('userData'), 'pending-whatsnew.json'); }
 function writeUpdateFlag(ver) {
-  try { fs.writeFileSync(flagPath(), JSON.stringify({ version: ver, at: Date.now() }), 'utf8'); } catch (e) {}
+  try { fs.writeFileSync(flagPath(), JSON.stringify({ version: ver, prev: currentAppVersion(), at: Date.now() }), 'utf8'); } catch (e) {}
 }
 function consumeUpdateFlag() {
   try {
-    if (!fs.existsSync(flagPath())) return '';
+    if (!fs.existsSync(flagPath())) return null;
     const j = JSON.parse(fs.readFileSync(flagPath(), 'utf8'));
-    return String(j && j.version || '');
-  } catch (e) { return ''; }
+    return { version: String(j && j.version || ''), prev: String(j && j.prev || '') };
+  } catch (e) { return null; }
 }
 function clearUpdateFlag() { try { fs.unlinkSync(flagPath()); } catch (e) {} }
 
@@ -90,7 +90,7 @@ function applyFeed(feedUrl) {
 
 function bindIpc() {
   if (bound) return; bound = true;
-  ipcMain.handle('updater:status', async () => { initAutoUpdater(); state.currentVersion = currentAppVersion(); return { state, config: readConfig(), isPackaged: app.isPackaged, updatedFromInstall: consumeUpdateFlag() }; });
+  ipcMain.handle('updater:status', async () => { initAutoUpdater(); state.currentVersion = currentAppVersion(); return { state, config: readConfig(), isPackaged: app.isPackaged, updatedFromInstall: (function () { var f = consumeUpdateFlag(); return f ? f.version : ''; })(), prevVersionBeforeUpdate: (function () { var f = consumeUpdateFlag(); return f ? f.prev : ''; })() }; });
   ipcMain.handle('updater:ack-whatsnew', async () => { clearUpdateFlag(); return { ok: true }; });
   ipcMain.handle('updater:config', async (_e, patch) => {
     const cur = readConfig();
@@ -121,6 +121,24 @@ function bindIpc() {
     if (m) await shell.openExternal(m[1] + '/releases');
     else await shell.openExternal(f);
     return { ok: true };
+  });
+  ipcMain.handle('updater:release-notes-list', async () => {
+    try {
+      const resp = await net.fetch('https://api.github.com/repos/qizhi2333/JIZURA-Folia-Zilux2/releases?per_page=30', {
+        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'JIZURA-Desktop' }
+      });
+      if (!resp || !resp.ok) return { ok: false, releases: [] };
+      const arr = await resp.json();
+      if (!Array.isArray(arr)) return { ok: false, releases: [] };
+      return {
+        ok: true,
+        releases: arr.filter(function (r) { return r && r.tag_name && !r.draft && !r.prerelease; }).map(function (r) {
+          return { tag: String(r.tag_name).replace(/^v/i, ''), name: String(r.name || r.tag_name), body: String(r.body || ''), url: String(r.html_url || '') };
+        })
+      };
+    } catch (e) {
+      return { ok: false, releases: [] };
+    }
   });
 }
 

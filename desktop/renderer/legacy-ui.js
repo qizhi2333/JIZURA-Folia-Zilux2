@@ -1098,7 +1098,7 @@ function syncCutTimingToClip(i, cutTimeObj, totalDur) {
       next = N.updateClip(next, clip.id, { end: +(clip.start + td).toFixed(3), sourceDuration: +td.toFixed(3) });
       A.state.__ntSyncedProjectLyrics = S.project.lyrics;
     }
-    if (A.actions.ntSetDoc) A.actions.ntSetDoc(next, { autosave: true });
+    A.state.timeline = next;
   } catch (e) { console.warn('[line cutTime sync]', e); }
 }
 function openLineCutTiming(i) {

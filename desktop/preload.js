@@ -202,6 +202,7 @@ const api = {
   updater: {
     status: () => ipcRenderer.invoke('updater:status'),
     ackWhatsNew: () => ipcRenderer.invoke('updater:ack-whatsnew'),
+    fetchReleaseNotes: () => ipcRenderer.invoke('updater:release-notes-list'),
     setConfig: (patch) => ipcRenderer.invoke('updater:config', patch || {}),
     check: () => ipcRenderer.invoke('updater:check'),
     download: () => ipcRenderer.invoke('updater:download'),
