@@ -201,6 +201,7 @@ const api = {
   /* ---- 热更新（electron-updater） ---- */
   updater: {
     status: () => ipcRenderer.invoke('updater:status'),
+    ackWhatsNew: () => ipcRenderer.invoke('updater:ack-whatsnew'),
     setConfig: (patch) => ipcRenderer.invoke('updater:config', patch || {}),
     check: () => ipcRenderer.invoke('updater:check'),
     download: () => ipcRenderer.invoke('updater:download'),

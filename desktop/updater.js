@@ -30,6 +30,19 @@ function currentAppVersion() {
 }
 let state = { status: 'idle', percent: 0, version: '', currentVersion: currentAppVersion(), message: '', error: '', updateInfo: null };
 
+function flagPath() { return path.join(app.getPath('userData'), 'pending-whatsnew.json'); }
+function writeUpdateFlag(ver) {
+  try { fs.writeFileSync(flagPath(), JSON.stringify({ version: ver, at: Date.now() }), 'utf8'); } catch (e) {}
+}
+function consumeUpdateFlag() {
+  try {
+    if (!fs.existsSync(flagPath())) return '';
+    const j = JSON.parse(fs.readFileSync(flagPath(), 'utf8'));
+    return String(j && j.version || '');
+  } catch (e) { return ''; }
+}
+function clearUpdateFlag() { try { fs.unlinkSync(flagPath()); } catch (e) {} }
+
 function sendStatus() {
   state.currentVersion = currentAppVersion();
   const win = mainWinRef || BrowserWindow.getAllWindows()[0];
@@ -77,7 +90,8 @@ function applyFeed(feedUrl) {
 
 function bindIpc() {
   if (bound) return; bound = true;
-  ipcMain.handle('updater:status', async () => { initAutoUpdater(); state.currentVersion = currentAppVersion(); return { state, config: readConfig(), isPackaged: app.isPackaged }; });
+  ipcMain.handle('updater:status', async () => { initAutoUpdater(); state.currentVersion = currentAppVersion(); return { state, config: readConfig(), isPackaged: app.isPackaged, updatedFromInstall: consumeUpdateFlag() }; });
+  ipcMain.handle('updater:ack-whatsnew', async () => { clearUpdateFlag(); return { ok: true }; });
   ipcMain.handle('updater:config', async (_e, patch) => {
     const cur = readConfig();
     const next = saveConfig(Object.assign({}, cur, patch || {}));
@@ -97,6 +111,7 @@ function bindIpc() {
   });
   ipcMain.handle('updater:install', async () => {
     if (!autoUpdater || !app.isPackaged) return { ok: false, error: '非安装版无法自动安装' };
+    writeUpdateFlag(state.version || '');
     setImmediate(() => { try { autoUpdater.quitAndInstall(false, true); } catch (e) {} });
     return { ok: true };
   });
