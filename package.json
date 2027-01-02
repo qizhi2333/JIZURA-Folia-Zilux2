@@ -5,7 +5,7 @@
   "description": "JIZURA 双端封装（Windows 桌面 Electron + 安卓 Capacitor），共享 core/ 引擎与控制器",
   "type": "module",
   "engines": {
-    "node": ">=18.18",
+    "node": ">=24.0.0",
     "npm": ">=9"
   },
   "workspaces": [
