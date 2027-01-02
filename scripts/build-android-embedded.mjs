@@ -154,19 +154,30 @@ function syncWebAssets() {
   // 优先走 Capacitor CLI 的 copy（会正确生成 capacitor.config.json / capacitor.plugins.json / cordova.js / config.xml）。
   const capBin = findCapacitorCli();
   if (capBin) {
-    const r = spawnSync(process.execPath, [capBin, 'copy', 'android'], {
+    const r = spawnSync(process.execPath, [capBin, 'sync', 'android'], {
       cwd: MOBILE_DIR,
       stdio: 'inherit',
       env: { ...process.env, CAPACITOR_TELEMETRY: 'false' },
     });
     if (r.status === 0) {
+      ensureCordovaVariables();
       verifyCapacitorAssets(assetsDir);
       return;
     }
     console.log('  ! cap copy android 未成功，回退到直接写入 assets（保留 public 同步结果）');
   }
   writeCapacitorFallbackConfig(assetsDir);
+  ensureCordovaVariables();
   verifyCapacitorAssets(assetsDir);
+}
+
+function ensureCordovaVariables() {
+  const cordovaDir = join(ANDROID, 'capacitor-cordova-android-plugins');
+  mkdirSync(cordovaDir, { recursive: true });
+  const varsFile = join(cordovaDir, 'cordova.variables.gradle');
+  if (!existsSync(varsFile)) {
+    writeFileSync(varsFile, '// Generated fallback when Cordova plugins list is empty\next.cdvMinAndroidSdk = 24\n', 'utf8');
+  }
 }
 
 function findCapacitorCli() {
