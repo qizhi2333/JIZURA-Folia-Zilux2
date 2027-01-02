@@ -1,7 +1,7 @@
 {
   "name": "@jizura/mobile",
   "private": true,
-  "version": "2.2.8",
+  "version": "2.2.9",
   "type": "module",
   "description": "JIZURA 移动端（Vite + React 18 + MUI 5 + Tailwind 3 + TypeScript 5）—— T03 UI 基座 / T04 四域业务 / T05 安卓容器",
   "scripts": {

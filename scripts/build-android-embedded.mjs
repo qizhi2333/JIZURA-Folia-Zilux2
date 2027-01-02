@@ -452,6 +452,7 @@ try {
         RELEASE ? 'app-release-unsigned.apk' : 'app-debug.apk');
       if (!existsSync(apk)) throw new Error('构建成功但未找到预期 APK：' + apk);
       verifyApkNoModel(apk);
+      // Also emit android-latest.json manifest for Android in-app updater
       if (useAsciiStage) {
         const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
         const distDir = join(ROOT, 'dist');
@@ -461,6 +462,12 @@ try {
         apk = destApk;
       }
       if (asciiStageBase) { try { rmSync(asciiStageBase, { recursive: true, force: true }); } catch (_) {} }
+      // Generate android-latest.json next to the APK for Android in-app updater
+      runSyncStep(process.execPath, [
+        join(__dirname, 'write-android-update-manifest.mjs'),
+        apk,
+        '--out', join(dirname(apk), 'android-latest.json'),
+      ], { cwd: ROOT });
       console.log('✓ APK：' + apk);
       console.log('JZ_APK ' + apk);
     } catch (e) {
