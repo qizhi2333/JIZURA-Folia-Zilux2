@@ -2,6 +2,8 @@
 /**
  * scripts/sync-version.mjs — synchronize package versions from root package.json.
  *
+ * Synchronizes desktop/package.json, mobile/package.json and mobile/android/app/build.gradle.
+ *
  * Usage:
  *   node scripts/sync-version.mjs            # write desktop/mobile versions
  *   node scripts/sync-version.mjs --check    # verify only, exit 1 on mismatch
@@ -42,6 +44,27 @@ for (const rel of targets) {
       pkg.version = version;
       writeJson(p, pkg);
       console.log(`updated ${rel} -> ${version}`);
+    }
+  }
+}
+
+// Android versionName & versionCode sync
+const gradleRel = 'mobile/android/app/build.gradle';
+const gradlePath = resolve(ROOT, gradleRel);
+if (existsSync(gradlePath)) {
+  const parts = version.split('.').map((x) => parseInt(x, 10) || 0);
+  const vCode = (parts[0] || 0) * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0);
+  let g = readFileSync(gradlePath, 'utf8');
+  const curName = (g.match(/versionName\s+"([^"]+)"/) || [])[1];
+  const curCode = Number((g.match(/versionCode\s+(\d+)/) || [])[1]);
+  if (curName !== version || curCode !== vCode) {
+    mismatches++;
+    if (checkOnly) {
+      console.error(`${gradleRel}: versionName=${curName} versionCode=${curCode} != expected ${version} (${vCode})`);
+    } else {
+      g = g.replace(/versionCode\s+\d+/, `versionCode ${vCode}`).replace(/versionName\s+"[^"]+"/, `versionName "${version}"`);
+      writeFileSync(gradlePath, g, 'utf8');
+      console.log(`updated ${gradleRel} -> ${version} (${vCode})`);
     }
   }
 }
