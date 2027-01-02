@@ -275,42 +275,332 @@ export interface AudioBufLike {
   duration?: number;
   beats?: number[];
   bpm?: number;
+  offset?: number;
+  buffer?: {
+    sampleRate: number;
+    numberOfChannels?: number;
+    length?: number;
+    getChannelData: (channel: number) => Float32Array | number[];
+  } | null;
 }
 
-const ZERO_SPEC = new Array<number>(64).fill(0);
+/* ---------------------------------------------------------------------------
+ * 音频帧纯计算（与 desktop/renderer/folia-orig-renderer.js 保持完全一致）
+ * 原版 Folia 量纲说明：
+ *   - ObsBrowserSourceApp 收到 audio 事件后执行 new Uint8Array(nextAudio.spectrum)，
+ *     若传 0..1 小数会被截断成 0/1，全部低于原版 noiseFloor（16~28），频谱恒为 0；
+ *   - 原版原生链路里 audioPower / bands 同样来自 AnalyserNode.getByteFrequencyData
+ *     （0..255），消费方按 value / 255 或 [10, 200] 映射。
+ * 因此这里 spectrum（64 段整数）、audioPower、bands 一律按 0..255 量纲输出。
+ * ------------------------------------------------------------------------- */
+const FOLIA_FFT_N = 2048;
+const FOLIA_F_MIN = 30;
+const FOLIA_F_MAX = 16000;
+const FOLIA_DB_MIN = -80;
+const FOLIA_DB_MAX = -12;
+/* 低于 30 的能量不送原版（原版 noiseFloor 为 16~28，避免无效底噪触发视觉响应） */
+const FOLIA_MIN_VISIBLE = 30;
+
+const foliaFftRev = new Uint32Array(FOLIA_FFT_N);
+const foliaFftCos = new Float64Array(FOLIA_FFT_N / 2);
+const foliaFftSin = new Float64Array(FOLIA_FFT_N / 2);
+const foliaWin = new Float64Array(FOLIA_FFT_N);
+let foliaSumW2 = 0;
+const foliaScratchRe = new Float64Array(FOLIA_FFT_N);
+const foliaScratchIm = new Float64Array(FOLIA_FFT_N);
+for (let i = 0; i < FOLIA_FFT_N; i++) {
+  let x = i;
+  let r = 0;
+  for (let b = 0; b < 11; b++) {
+    r = (r << 1) | (x & 1);
+    x >>= 1;
+  }
+  foliaFftRev[i] = r;
+}
+for (let k = 0; k < FOLIA_FFT_N / 2; k++) {
+  const ang = (-2 * Math.PI * k) / FOLIA_FFT_N;
+  foliaFftCos[k] = Math.cos(ang);
+  foliaFftSin[k] = Math.sin(ang);
+}
+for (let w = 0; w < FOLIA_FFT_N; w++) {
+  const v = 0.5 - 0.5 * Math.cos((2 * Math.PI * w) / (FOLIA_FFT_N - 1));
+  foliaWin[w] = v;
+  foliaSumW2 += v * v;
+}
+
+/* 五个能量分组，对齐原版 20-150 / 150-400 / 400-1200 / 1200-3500 / 3500-16000 Hz */
+const foliaGroupRanges: Array<[number, number]> = ((): Array<[number, number]> => {
+  const edges = [0, 150, 400, 1200, 3500, FOLIA_F_MAX + 1];
+  const ranges: Array<[number, number]> = [];
+  for (let g = 0; g < 5; g++) {
+    let s = -1;
+    let e = -1;
+    for (let i = 0; i < 64; i++) {
+      const f = FOLIA_F_MIN * Math.pow(FOLIA_F_MAX / FOLIA_F_MIN, i / 63);
+      if (f >= edges[g] && f < edges[g + 1]) {
+        if (s < 0) s = i;
+        e = i;
+      }
+    }
+    if (s < 0) {
+      s = g * 13;
+      e = Math.min(63, s + 12);
+    }
+    ranges.push([s, e]);
+  }
+  return ranges;
+})();
+
+function foliaClamp01(v: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n > 1 ? 1 : n;
+}
+
+function foliaToByteLevel(level255: number): number {
+  const v = Math.round(level255);
+  if (v < FOLIA_MIN_VISIBLE) return 0;
+  return v > 255 ? 255 : v;
+}
+
+interface FoliaBands {
+  bass: number;
+  lowMid: number;
+  mid: number;
+  vocal: number;
+  treble: number;
+}
+
+function foliaBandsFromSpec(spec: number[]): FoliaBands {
+  const out: FoliaBands = { bass: 0, lowMid: 0, mid: 0, vocal: 0, treble: 0 };
+  const keys: Array<keyof FoliaBands> = ['bass', 'lowMid', 'mid', 'vocal', 'treble'];
+  for (let g = 0; g < 5; g++) {
+    const r = foliaGroupRanges[g];
+    let sum = 0;
+    let n = 0;
+    for (let i = r[0]; i <= r[1]; i++) {
+      sum += spec[i] || 0;
+      n++;
+    }
+    out[keys[g]] = n ? Math.round(sum / n) : 0;
+  }
+  return out;
+}
+
+interface FoliaPcmChannels {
+  channels: Array<Float32Array | number[]>;
+  sampleRate: number;
+  length: number;
+}
+
+/* 声道数据缓存：同一个 AudioBuffer 的 getChannelData 只取一次引用 */
+let foliaPcmCache: { buffer: NonNullable<AudioBufLike['buffer']>; value: FoliaPcmChannels } | null = null;
+
+function foliaGetChannels(buffer: NonNullable<AudioBufLike['buffer']>): FoliaPcmChannels | null {
+  if (foliaPcmCache && foliaPcmCache.buffer === buffer) return foliaPcmCache.value;
+  let nCh = Math.floor(Number(buffer.numberOfChannels) || 1);
+  nCh = Math.max(1, Math.min(8, nCh));
+  const chans: Array<Float32Array | number[]> = [];
+  let len = Number(buffer.length) || 0;
+  for (let c = 0; c < nCh; c++) {
+    try {
+      const data = buffer.getChannelData(c);
+      if (!data || typeof data.length !== 'number') continue;
+      chans.push(data);
+      if (!len || data.length < len) len = data.length;
+    } catch {
+      break;
+    }
+  }
+  if (!chans.length) return null;
+  const value: FoliaPcmChannels = {
+    channels: chans,
+    sampleRate: Number(buffer.sampleRate) || 48000,
+    length: len,
+  };
+  foliaPcmCache = { buffer, value };
+  return value;
+}
+
+function foliaComputePcmSpectrum(pcm: FoliaPcmChannels, bufferTime: number): { rawLevels: number[]; rms: number } {
+  const sr = pcm.sampleRate > 0 ? pcm.sampleRate : 48000;
+  const n = FOLIA_FFT_N;
+  const half = n / 2;
+  const chans = pcm.channels;
+  const nCh = chans.length;
+  const len = pcm.length;
+  const center = Math.round((Number(bufferTime) || 0) * sr);
+  const start = center - half;
+  const re = foliaScratchRe;
+  const im = foliaScratchIm;
+  let sumSq = 0;
+  for (let i = 0; i < n; i++) {
+    const idx = start + i;
+    let acc = 0;
+    if (idx >= 0 && idx < len) {
+      for (let c = 0; c < nCh; c++) acc += Number(chans[c][idx]) || 0;
+      acc /= nCh;
+    }
+    sumSq += acc * acc;
+    re[i] = acc * foliaWin[i];
+    im[i] = 0;
+  }
+  const rms = Math.sqrt(sumSq / n);
+  if (rms < 0.0008 || len <= 0) return { rawLevels: new Array<number>(64).fill(0), rms: 0 };
+
+  /* 原地基-2 FFT（蝶形因子查表） */
+  for (let a = 0; a < n; a++) {
+    const j = foliaFftRev[a];
+    if (j > a) {
+      const tr0 = re[a];
+      re[a] = re[j];
+      re[j] = tr0;
+      const ti0 = im[a];
+      im[a] = im[j];
+      im[j] = ti0;
+    }
+  }
+  for (let size = 2; size <= n; size <<= 1) {
+    const halfSize = size >> 1;
+    const step = n / size;
+    for (let base = 0; base < n; base += size) {
+      let tw = 0;
+      for (let m = 0; m < halfSize; m++, tw += step) {
+        const p = base + m;
+        const q = p + halfSize;
+        const wr = foliaFftCos[tw];
+        const wi = foliaFftSin[tw];
+        const xr = re[q];
+        const xi = im[q];
+        const tr = xr * wr - xi * wi;
+        const ti = xr * wi + xi * wr;
+        re[q] = re[p] - tr;
+        im[q] = im[p] - ti;
+        re[p] += tr;
+        im[p] += ti;
+      }
+    }
+  }
+
+  const normScale = 4 / (foliaSumW2 * foliaSumW2);
+  const binHz = sr / n;
+  const nyquist = sr * 0.5;
+  const rawLevels: number[] = new Array<number>(64);
+  for (let b = 0; b < 64; b++) {
+    const f = FOLIA_F_MIN * Math.pow(FOLIA_F_MAX / FOLIA_F_MIN, b / 63);
+    let k0 = Math.max(1, Math.round((f / Math.pow(2, 0.28)) / binHz));
+    let k1 = Math.max(k0, Math.round((f * Math.pow(2, 0.28)) / binHz));
+    if (k0 > half) k0 = half;
+    if (k1 > half) k1 = half;
+    let ps = 0;
+    for (let k = k0; k <= k1; k++) ps += re[k] * re[k] + im[k] * im[k];
+    const meanSq = ps / Math.max(1, k1 - k0 + 1);
+    const amp = Math.sqrt(meanSq * normScale);
+    /* 奈奎斯特以上的频段直接给 0（例如低采样率 buffer 不会虚增 15kHz 能量） */
+    if (f > nyquist) {
+      rawLevels[b] = 0;
+      continue;
+    }
+    const db = 20 * Math.log10(amp > 1e-7 ? amp : 1e-7);
+    const level = ((db - FOLIA_DB_MIN) / (FOLIA_DB_MAX - FOLIA_DB_MIN)) * 255;
+    rawLevels[b] = Math.max(0, Math.min(255, level));
+  }
+  return { rawLevels, rms };
+}
+
+/* 纯函数缓存：同一 AudioBuffer + 30fps 时间桶 + 播放态下重复调用直接复用 PCM 计算结果 */
+let foliaFrameCache: {
+  buffer: AudioBufLike['buffer'] | null;
+  energy: AudioBufLike['energy'] | null;
+  key: string;
+  value: { rawLevels: number[]; p: number };
+} | null = null;
 
 /**
  * 从 JIZURA 的音频分析结果推原版要的 audioPower / bands / spectrum[64]。
- * 没载入音频时退化为一条很轻的随时间的呼吸曲线（对齐桌面端 renderer 的做法），
- * 保证原版背景 / 频谱仍有活气，而不是全 0 静止。
+ * 全部字段均为 0..255 量纲（原版 new Uint8Array(spectrum) 后 noiseFloor 为 16~28，
+ * 0..1 小数会被截断导致频谱全 0；audioPower / bands 原版同样按 0..255 消费）。
+ * 有 buffer 时读取真实 PCM 做多频段能量计算；无 buffer 但有 energy 时按 energy 给
+ * 随频段轻微衰减的形状；未载入音频且无 energy 时返回全 0（静音不造假跳动）；
+ * 暂停时按同一时刻 PCM 给出 0.35 倍低幅静态值，不随时间假跳。
  */
 export function buildAudio(t: number, audio: AudioBufLike | null, playing: boolean, now?: number): Record<string, unknown> {
-  const tt = Math.max(0, Number(t) || 0);
-  const hasEnergy = !!(audio && audio.energy && audio.energy.length && audio.energyRate && audio.energyRate > 0);
-  let level: number;
+  const au = audio || null;
+  const tt = Number.isFinite(t) && t > 0 ? t : 0;
+  const sentAtMs = now == null ? Date.now() : now;
+  const isPaused = playing === false;
+  const energy = au ? au.energy : undefined;
+  const rate = au ? Number(au.energyRate) || 0 : 0;
+  const hasEnergy = !!(energy && typeof energy.length === 'number' && energy.length > 0 && rate > 0);
+  let p = 0;
   if (hasEnergy) {
-    const idx = Math.min(audio!.energy!.length - 1, Math.max(0, Math.floor(tt * (audio!.energyRate as number))));
-    const e = Number(audio!.energy![idx]) || 0;
-    level = Math.max(0, Math.min(1, e));
-  } else {
-    level = 0.5 + 0.4 * Math.sin(tt * 3.1);
+    const eIdx = Math.max(0, Math.min((energy as ArrayLike<number>).length - 1, Math.floor(tt * rate)));
+    p = foliaClamp01(Number((energy as ArrayLike<number>)[eIdx]) || 0);
   }
-  /* 原版会 new Uint8Array(t.spectrum)：必须给 64 个数字（0..1） */
+  const buffer = au && au.buffer ? au.buffer : null;
+  const canPcm = !!(buffer && typeof buffer.getChannelData === 'function' && Number(buffer.sampleRate) > 0);
+
+  /* 未载入音频（无 buffer 且无有效 energy）时输出全 0，绝不造假正弦 */
+  if (!canPcm && !hasEnergy) {
+    return {
+      audioPower: 0,
+      bands: { bass: 0, lowMid: 0, mid: 0, vocal: 0, treble: 0 },
+      spectrum: new Array<number>(64).fill(0),
+      sentAtMs,
+    };
+  }
+
+  const offsetVal = au && au.offset ? Number(au.offset) || 0 : 0;
+  const cacheKey = `${Math.round(tt * 30)}|${offsetVal}|${isPaused ? 1 : 0}|${hasEnergy ? p.toFixed(4) : 'rms'}`;
+  let rawLevels: number[] | null = null;
+  let cachedP = p;
+  if (
+    foliaFrameCache &&
+    foliaFrameCache.key === cacheKey &&
+    foliaFrameCache.buffer === (canPcm ? buffer : null) &&
+    foliaFrameCache.energy === (hasEnergy ? energy : null)
+  ) {
+    rawLevels = foliaFrameCache.value.rawLevels;
+    cachedP = foliaFrameCache.value.p;
+  } else {
+    if (canPcm && buffer) {
+      const pcm = foliaGetChannels(buffer);
+      if (pcm) {
+        const pcmRes = foliaComputePcmSpectrum(pcm, tt - offsetVal);
+        rawLevels = pcmRes.rawLevels;
+        /* 有 energy 时用 energy 索引出的整体能量 p，否则用 PCM RMS 估计 */
+        if (!hasEnergy) cachedP = foliaClamp01(pcmRes.rms * 1.8);
+      }
+    }
+    if (!rawLevels) {
+      /* 无可用 PCM（例如越界/空 buffer）但有 energy：按 energy 给随频段轻微衰减的频谱形状 */
+      rawLevels = new Array<number>(64);
+      for (let s = 0; s < 64; s++) {
+        rawLevels[s] = cachedP * (0.92 - 0.28 * (s / 63)) * 255;
+      }
+    }
+    foliaFrameCache = {
+      buffer: canPcm ? buffer : null,
+      energy: hasEnergy ? energy : null,
+      key: cacheKey,
+      value: { rawLevels, p: cachedP },
+    };
+  }
+
   const spec = new Array<number>(64);
   for (let i = 0; i < 64; i++) {
-    const k = i / 63;
-    const env = 0.35 + 0.65 * Math.cos(k * Math.PI * 0.9);
-    const wobble = 0.75 + 0.25 * Math.sin(tt * 2.3 + i * 0.7);
-    spec[i] = Math.max(0, Math.min(1, level * env * wobble));
+    const lv = rawLevels[i] * (isPaused ? 0.35 : 1);
+    spec[i] = foliaToByteLevel(lv);
   }
-  const p = Math.max(0, Math.min(1, level));
+  const bands = foliaBandsFromSpec(spec);
+  const audioPower = Math.round(foliaClamp01(cachedP * (isPaused ? 0.35 : 1)) * 255);
   return {
-    audioPower: p,
-    bands: { bass: p, lowMid: p * 0.9, mid: p * 0.8, vocal: p, treble: p * 0.7 },
+    audioPower,
+    bands,
     spectrum: spec,
-    sentAtMs: now == null ? Date.now() : now,
+    sentAtMs,
   };
 }
 
 /** 给单测 / 调试用：零频谱常量 */
-export const EMPTY_SPECTRUM: readonly number[] = ZERO_SPEC;
+export const EMPTY_SPECTRUM: readonly number[] = new Array<number>(64).fill(0);
