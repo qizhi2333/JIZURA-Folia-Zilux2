@@ -144,8 +144,11 @@ const ssOffset = sourceSetBlocks[0].start;
 const inDefault = ssOffset > defaultConfigBlocks[0].start && ssOffset < defaultConfigBlocks[0].end;
 check(!inDefault, 'sourceSets 声明位置不在 defaultConfig 花括号区间内');
 check(/exclude\s+[^\n]*['"]asr\/\*\*['"]/.test(gradleTxt), 'sourceSets.main.assets 包含 exclude asr/**');
-check(gradleTxt.includes('versionName "2.2.7"') && /versionCode\s+20207\b/.test(gradleTxt),
-  'versionName 2.2.7 与 versionCode 20207');
+const rootVer = JSON.parse(read('package.json')).version;
+const [maj, min, pat] = rootVer.split('.').map((n) => Number(n) || 0);
+const expCode = maj * 10000 + min * 100 + pat;
+check(gradleTxt.includes(`versionName "${rootVer}"`) && new RegExp('versionCode\\s+' + expCode + '\\b').test(gradleTxt),
+  `versionName ${rootVer} 与 versionCode ${expCode} 和根 package.json 一致`);
 const rawRelease = /release\s*\{([\s\S]*?)\n        \}/.exec(gradleTxt);
 check(rawRelease && rawRelease[1].includes("abiFilters 'arm64-v8a', 'armeabi-v7a'"),
   'release abiFilters 精确包含 arm64-v8a, armeabi-v7a');
