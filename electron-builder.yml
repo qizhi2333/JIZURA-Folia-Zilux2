@@ -1,0 +1,78 @@
+appId: com.jizura.app
+productName: JIZURA
+artifactName: JIZURA-${name}-${version}.${ext}
+
+directories:
+  output: ../dist
+
+publish:
+  provider: github
+  owner: qizhi2333
+  repo: JIZURA-Folia-Zilux2
+  releaseType: release
+
+files:
+  - main.js
+  - preload.js
+  - asr.js
+  - asr-cli.py
+  - asr-segment.js
+  - app-protocol.js
+  - ipc-file.js
+  - ipc-project.js
+  - menu.js
+  - recent.js
+  - window-state.js
+  - timeline-window.js
+  - folia-orig.js
+  - nt-float.js
+  - music.js
+  - music/**
+  - live-stream.js
+  - zilux2-orig.js
+  - alpha-export.js
+  - updater.js
+  - model-package.js
+  - video-compress.js
+  - gpu-health.cjs
+  - release-notes-parser.cjs
+  - core/**
+  - renderer/**
+  - package.json
+
+extraResources:
+  # 音频识别仅随包带运行组件（jizura-asr.exe + ffmpeg.exe）；
+  # ONNX 模型独立分发，绝不打进安装包。
+  - from: ../.build-tools/asr
+    to: asr
+    filter:
+      - jizura-asr.exe
+      - ffmpeg.exe
+  - from: ../node_modules/@neteasecloudmusicapienhanced
+    to: music-vendor/@neteasecloudmusicapienhanced
+  - from: ../node_modules/@yakult-green-tea
+    to: music-vendor/@yakult-green-tea
+  - from: ../vendor/kugoumusicapi
+    to: music-vendor/kugoumusicapi
+  - from: ../.pkg-stage/kugou-deps
+    to: music-vendor/kugoumusicapi/node_modules
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+
+nsis:
+  artifactName: JIZURA-Setup-${version}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: JIZURA
+  installerLanguages:
+    - zh_CN
+  language: '2052'
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  warningsAsErrors: false

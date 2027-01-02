@@ -10,6 +10,7 @@
 *.ttf binary
 *.otf binary
 *.bin binary
+*.wasm binary
 *.so binary
 *.dll binary
 *.exe binary

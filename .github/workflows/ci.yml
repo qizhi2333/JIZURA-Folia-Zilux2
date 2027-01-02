@@ -34,29 +34,29 @@ jobs:
         env:
           npm_config_registry: https://registry.npmmirror.com
 
+      - name: Build core assets
+        run: npm run build:core
+
       - name: Unit & self-check suites
-        shell: pwsh
+        run: npm run test:unit
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          node tools/nt-core-test.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/nt-bridge-test.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/music-selfcheck.cjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/t04-selfcheck.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/t04b-entries-check.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/folia-vm-test.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/smoke-load.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Mobile typecheck
         run: npm run typecheck -w @jizura/mobile
 
       - name: Mobile web build
         run: npm run build -w @jizura/mobile
+
+      - name: Verify clean working tree after builds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $porcelain = git status --porcelain --untracked-files=all
+          if ($porcelain) {
+            Write-Error ("Build left untracked or modified files:`n" + ($porcelain -join "`n"))
+            exit 1
+          }
+          Write-Host "Working tree clean after builds."

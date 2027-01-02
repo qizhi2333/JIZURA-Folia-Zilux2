@@ -21,6 +21,15 @@
 - **流数据实时上屏**：支持通过 HTTP / WebSocket / UDP / MIDI 将外部实时文本推送到画面上屏。
 - **在线热更新**：内置应用内检查更新功能，后续新版本可直接在软件内一键升级（识别模型独立存放，升级不会丢失模型）。
 
+## 本地构建说明
+
+- 安装依赖后运行 `npm run build:core` 会从 `upstream/src/*.js`、中文词条与补丁模块确定性生成 `core/engine.js`、`core/tokens.css`、`core/mp4-muxer.js` 与 `desktop/renderer/legacy-ui*.js`（均为 gitignored 构建产物）。
+- `npm run verify` 只做只读内存比对，不写入 `core/` 或 `desktop/`；`npm run check` 会依次执行 `build:core`、`verify`、单元自检与移动端类型检查。
+- `npm run test:unit` 会在缺少生成产物时自动先执行 `build:core`，再串行运行纯 Node 自检套件（并自动纳入仓库中存在的可选扩展测试）。
+- `npm run extract` 仅用于显式导入新的上游快照行区间，日常构建不要使用。
+- `npm run dev` 会先执行 `build:core` 再启动桌面端 Electron，并监听补丁与上游源码变更自动重建。
+- `npm run build:desktop` 使用仓库根目录的 `electron-builder.yml`：打包前自动执行 `build:core` 并暂存 `core/` 与 `vendor/kugoumusicapi`（含运行时依赖闭包、解引用符号链接），打包后校验安装产物不包含任何 `.onnx` / `tokens.txt` 模型文件，`resources/asr` 仅含 `jizura-asr.exe` 与 `ffmpeg.exe`。
+
 ## 下载与安装
 
 ### 1. 下载软件

@@ -1,1 +1,0 @@
-import{WebGPURenderer as e}from"./lib-C6SC7mQI.js";export{e as WebGPURenderer};

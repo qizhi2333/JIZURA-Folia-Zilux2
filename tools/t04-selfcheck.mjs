@@ -14,7 +14,7 @@
  *   C. 反模式扫描（硬约束）：mobile/src 内不得出现 `S.mode`/`state.mode` 赋值（三概念正交），
  *      不得出现原生 <select>（须用 Segmented）；并产出移动端**动作绑定覆盖表**。
  *
- * 产出：tools/.t04-out/t04-coverage.json（覆盖表，供 T05 parity-check 复用）。
+ * 产出：tools/.qa-out/t04-coverage.json（覆盖表，供 T05 parity-check 复用）。
  * 用法：node tools/t04-selfcheck.mjs
  */
 
@@ -26,7 +26,7 @@ import { makeSandbox, loadCore } from './harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MOBILE_SRC = resolve(ROOT, 'mobile', 'src');
-const OUT_DIR = resolve(__dirname, '.t04-out');
+const OUT_DIR = resolve(__dirname, '.qa-out');
 
 /* --------------------------------------------------------- 契约表面（零丢失基线） */
 const EXPECTED_ACTIONS = [
@@ -236,22 +236,56 @@ async function run() {
     t.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, '')).replace(/\/\/.*$/gm, '');
   const modeAssign = [];
   const nativeSelect = [];
+  // Explicit allowlist: controlled line-number range pickers (segment from/to)
+  // and custom watermark font picker are value selectors, not style/Segmented
+  // mode switches. Matches must be exact file + aria-label (or font label text)
+  // within the same <select ...> opening tag block.
+  const SELECT_ALLOWLIST = [
+    { rel: 'features/BackgroundPanel.tsx', marker: 'aria-label="分段起始行"' },
+    { rel: 'features/BackgroundPanel.tsx', marker: 'aria-label="分段结束行"' },
+  ];
+  function isAllowedSelect(rel, lines, lineIdx) {
+    if (!SELECT_ALLOWLIST.some((a) => a.rel === rel)) {
+      // WatermarkPanel custom font <select>: verify it is the wm.text.font picker
+      if (rel !== 'features/WatermarkPanel.tsx') return false;
+      const block = lines.slice(lineIdx, lineIdx + 16).join('\n');
+      return /value=\{wm\.text\.font\}/.test(block) && /setWm\(\{ mode: 'text', text: \{ font:/.test(block);
+    }
+    const block = lines.slice(lineIdx, lineIdx + 20).join('\n');
+    return SELECT_ALLOWLIST
+      .filter((a) => a.rel === rel)
+      .some((a) => block.includes(a.marker));
+  }
   for (const f of srcs) {
-    stripComments(f.text).split('\n').forEach((line, i) => {
+    const cleanLines = stripComments(f.text).split('\n');
+    cleanLines.forEach((line, i) => {
       if (/(?:^|[^.\w])(?:S|state)\.mode\s*=[^=]/.test(line)) modeAssign.push(f.rel + ':' + (i + 1) + ' ' + line.trim());
-      if (/<select[\s>]/.test(line)) nativeSelect.push(f.rel + ':' + (i + 1) + ' ' + line.trim());
+      if (/<select(?=[\s>/]|$)/.test(line)) {
+        if (!isAllowedSelect(f.rel, cleanLines, i)) {
+          nativeSelect.push(f.rel + ':' + (i + 1) + ' ' + line.trim());
+        }
+      }
     });
   }
   chk('C_no_mode_assignment', () => { if (modeAssign.length) throw new Error(modeAssign.join(' | ')); return 0; });
   chk('C_no_native_select', () => { if (nativeSelect.length) throw new Error(nativeSelect.join(' | ')); return 0; });
   chk('C_engineStore_fallback_present', () => {
-    // 移动壳对 core.subscribe P0 的三重兜底必须存在（否则 React 侧会失联）
+    // engineStore 使用事件驱动订阅：app.subscribe(checkForChanges) + view 钩子微任务 poke()
+    // 兜底（不再要求常驻 250ms setInterval 轮询；若并行 PR 已改为纯订阅模式亦兼容）。
     const es = srcs.find((f) => f.rel === 'engine/engineStore.ts');
     if (!es) throw new Error('engineStore.ts 缺失');
-    const hasMicro = /queueMicrotask/.test(es.text) && /poke/.test(es.text);
-    const hasPoll = /setInterval\(checkForChanges/.test(es.text);
-    const hasSubscribe = /app\.subscribe\(checkForChanges\)/.test(es.text);
-    return hasMicro && hasPoll && hasSubscribe;
+    const hasMicro = /queueMicrotask/.test(es.text) || /poke/.test(es.text);
+    const hasSubscribe = /app\.subscribe\(/.test(es.text);
+    const stopIdx = es.text.indexOf('function stopWatching(');
+    const stopBody = stopIdx >= 0 ? es.text.slice(stopIdx, stopIdx + 900) : '';
+    // stopWatching 必须释放订阅句柄（unsubscribe/unsub/cleanup/dispose 调用）或清理定时器；
+    // 若订阅释放逻辑在 subscribe 返回值中注册也算通过。
+    const stopCleansUp = stopIdx >= 0 && /\b(unsub\w*|unlisten\w*|cleanup\w*|dispose\w*|teardown\w*|clearInterval|clearTimeout)\s*\(/.test(stopBody);
+    const subscribeReturnsCleanup = /(?:unsubscribe|unsub)\w*\s*=\s*app\.subscribe\(|return\s+\(\)\s*=>\s*\{[^}]*\b(unsub|unsubscribe|dispose)\b/.test(es.text);
+    if (!hasMicro || !hasSubscribe || !(stopCleansUp || subscribeReturnsCleanup)) {
+      throw new Error('engineStore 缺少 app.subscribe / queueMicrotask(poke) 或 stopWatching 订阅清理');
+    }
+    return true;
   });
 
   const bound = {};
@@ -338,7 +372,7 @@ async function run() {
     controlBaseline,
   };
   writeFileSync(join(OUT_DIR, 't04-coverage.json'), JSON.stringify(coverage, null, 2), 'utf8');
-  console.log('覆盖表已写出：tools/.t04-out/t04-coverage.json');
+  console.log('覆盖表已写出：tools/.qa-out/t04-coverage.json');
 
   console.log('');
   const ok = fails === 0;

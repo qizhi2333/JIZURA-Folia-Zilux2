@@ -13,15 +13,17 @@
     "mobile"
   ],
   "scripts": {
+    "build:core": "node tools/build-core.mjs",
     "extract": "node tools/extract-engine.mjs",
     "verify": "node tools/verify-parity.mjs",
+    "test:unit": "node tools/test-unit.mjs",
+    "check": "npm run build:core && npm run verify && npm run test:unit && npm run typecheck -w @jizura/mobile",
     "smoke": "node tools/smoke-load.mjs",
     "selfcheck:t04": "node tools/t04-selfcheck.mjs",
     "selfcheck:t04b": "node tools/t04b-entries-check.mjs",
     "parity": "node tools/parity-check.mjs",
     "qa:mobile": "node tools/qa-mobile.mjs",
     "qa:export-diag": "node tools/qa-export-diag.mjs",
-    "check": "npm run extract && npm run verify && npm run smoke",
     "dev": "node scripts/dev.mjs",
     "desktop": "node scripts/run-electron.mjs",
     "desktop:file": "node scripts/run-electron.mjs -- --file-protocol",
@@ -29,6 +31,7 @@
     "smoke:desktop:file": "node scripts/run-electron.mjs -- --smoke-export --file-protocol",
     "repro:desktop": "node scripts/run-electron.mjs -- --repro",
     "build:desktop": "node scripts/build-desktop.mjs",
+    "sync:version": "node scripts/sync-version.mjs",
     "setup:android": "node scripts/setup-android.mjs",
     "build:android": "node scripts/build-android-embedded.mjs",
     "build:android:gradlew": "node scripts/build-android.mjs",
@@ -47,6 +50,6 @@
   "dependencies": {
     "@neteasecloudmusicapienhanced/api": "4.41.1",
     "@yakult-green-tea/qq-music-api": "3.3.3",
-    "kugoumusicapi": "https://github.com/MakcRe/KuGouMusicApi/archive/refs/tags/v1.6.0.tar.gz"
+    "kugoumusicapi": "file:vendor/kugoumusicapi"
   }
 }

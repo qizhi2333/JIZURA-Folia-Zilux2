@@ -341,29 +341,33 @@ PATCHES.push({
 });
 
 /* ------------------------------------------------------------------ 执行 */
-function main() {
-  const quiet = process.argv.includes('--quiet');
-  if (!existsSync(RAW)) {
-    console.error(`✗ 缺少 ${RAW}——请先跑 node tools/extract-engine.mjs`);
-    process.exit(1);
-  }
-  let src = readFileSync(RAW, 'utf8');
-  let failures = 0;
+/**
+ * 纯内存应用全部 legacy UI 补丁，不写文件。
+ * 匹配在 LF 归一文本上进行；若传入 rawText 为 CRLF，输出同样恢复为 CRLF，
+ * 从而兼容 autocrlf=true 工作区与 CI Linux LF 工作区。
+ */
+export function patchLegacyUi(rawText, { quiet = true } = {}) {
+  if (typeof rawText !== 'string') throw new TypeError('rawText must be a string');
+  const useCrlf = rawText.includes('\r\n');
+  let src = rawText.replace(/\r\n/g, '\n');
+  const failures = [];
+  const applied = [];
 
   PATCHES.forEach((p, i) => {
     const count = src.split(p.find).length - 1;
     if (count !== 1) {
-      failures++;
-      console.error(`  ✗ [${i + 1}] ${p.desc} —— 期望命中 1 处，实得 ${count} 处`);
+      failures.push({ index: i + 1, desc: p.desc, count });
       return;
     }
-    src = src.replace(p.find, p.replace);
-    if (!quiet) console.log(`  ✓ [${i + 1}] ${p.desc}`);
+    src = src.replace(p.find, () => p.replace);
+    applied.push({ index: i + 1, desc: p.desc });
   });
 
-  if (failures) {
-    console.error(`\n✗ patch-legacy-ui 失败：${failures} 处补丁未命中（源码可能已变，请核对 raw）`);
-    process.exit(1);
+  if (failures.length) {
+    const lines = failures.map(f => `  ✗ [${f.index}] ${f.desc} —— 期望命中 1 处，实得 ${f.count} 处`);
+    const err = new Error(`patch-legacy-ui 失败：${failures.length} 处补丁未命中（源码可能已变，请核对 raw）\n${lines.join('\n')}`);
+    err.failures = failures;
+    throw err;
   }
 
   // 健全性：补丁后不应再有 mobile 模式残留
@@ -376,17 +380,45 @@ function main() {
     [/^J\.ui = S;$/m, '残留 J.ui = S'],
     [/^J\.uiApi = \{/m, '残留 J.uiApi 覆盖']
   ];
-  let bad = 0;
+  const bad = [];
   for (const [re, msg] of leftovers) if (re.test(src)) {
-    bad++;
     const m = src.match(re);
     const at = m ? m.index : -1;
-    console.error('  ✗ ' + msg + (at >= 0 ? '  @' + at + ' :: ' + JSON.stringify(src.slice(Math.max(0, at - 40), at + 40)) : ''));
+    bad.push(msg + (at >= 0 ? '  @' + at + ' :: ' + JSON.stringify(src.slice(Math.max(0, at - 40), at + 40)) : ''));
   }
-  if (bad) { console.error(`\n✗ patch-legacy-ui 健全性检查失败（${bad} 项）`); process.exit(1); }
+  if (bad.length) {
+    throw new Error(`patch-legacy-ui 健全性检查失败（${bad.length} 项）\n  ✗ ${bad.join('\n  ✗ ')}`);
+  }
 
-  writeFileSync(OUT, src, 'utf8');
-  console.log(`\n✓ 已写出 ${OUT}（${PATCHES.length} 处补丁，${src.split('\n').length} 行）`);
+  if (!quiet) {
+    for (const a of applied) console.log(`  ✓ [${a.index}] ${a.desc}`);
+  }
+  if (useCrlf) src = src.replace(/\n/g, '\r\n');
+  return { text: src, count: PATCHES.length };
+}
+
+/** 仅返回补丁后字符串的纯函数别名，供 build-core / verify 复用。 */
+export function applyLegacyPatches(rawText) {
+  return patchLegacyUi(rawText, { quiet: true }).text;
+}
+
+export { PATCHES };
+
+function main() {
+  const quiet = process.argv.includes('--quiet');
+  if (!existsSync(RAW)) {
+    console.error(`✗ 缺少 ${RAW}——请先跑 npm run build:core`);
+    process.exit(1);
+  }
+  try {
+    const { text, count } = patchLegacyUi(readFileSync(RAW, 'utf8'), { quiet });
+    writeFileSync(OUT, text, 'utf8');
+    const nl = text.includes('\r\n') ? '\r\n' : '\n';
+    console.log(`\n✓ 已写出 ${OUT}（${count} 处补丁，${text.split(nl).length} 行）`);
+  } catch (err) {
+    console.error('✗ ' + (err && err.message ? err.message : err));
+    process.exit(1);
+  }
 }
 
 import { fileURLToPath } from 'node:url';
