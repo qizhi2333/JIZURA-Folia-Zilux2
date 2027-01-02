@@ -402,7 +402,7 @@ const messages = {
   'terms.zilux2Thanks': 'Zilux2 歌词动画（文闪 / 重合 / 拼合 / 零散 / AM 样式 / 话语 / 月落星阶 / 糖果飞行 / 房间 / 纯字 / 唱片，以及「Zilux2 随机」）直接运行原版 Zilux2 舞台渲染器，作者 KaFuuChino2006，AGPL-3.0 许可证。感谢作者提供这么棒的歌词动画！',
   'terms.zilux2Link': 'github.com/KaFuuChino2006/Zilux2',
   'terms.thanksAll': '感谢发言：感谢 hakoniwa（JIZURA）、chthollyphile（Folia）、KaFuuChino2006（Zilux2）三位开源作者，以及每一位帮忙测试、反馈 Bug 和提出想法的小伙伴。觉得好用的话，别忘了去原项目点个 Star ⭐ 支持原作者！',
-  'terms.version': '版本 2.1.1（JIZURA 引擎 v0.14.2）',
+  'terms.version': '版本 {version}（JIZURA 引擎 v0.14.2）',
 
   /* ===== TAP 打轴 ===== */
   'tap.title': 'TAP 打轴',

@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
         // ★ 顺序关键：必须在 super.onCreate() 之前注册，否则插件不会进 Bridge
         registerPlugin(JizuraSaverPlugin.class);
         registerPlugin(JizuraAsrPlugin.class);
+        registerPlugin(JizuraUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
