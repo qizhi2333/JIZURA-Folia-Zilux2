@@ -664,7 +664,35 @@ function cacheRoot() {
 
 function maxCacheBytes() {
   const mb = Number(process.env.JIZURA_ASR_CACHE_MAX_MB);
-  return (Number.isFinite(mb) && mb > 0 ? mb : 1024) * 1024 * 1024;
+  return (Number.isFinite(mb) && mb > 0 ? mb : 512) * 1024 * 1024;
+}
+
+function pruneCacheNow() {
+  try {
+    const root = cacheRoot();
+    const maxBytes = maxCacheBytes();
+    const maxAgeMs = 14 * 24 * 3600 * 1000;
+    const now = Date.now();
+    let freed = 0;
+    for (const sub of ['results', 'separated']) {
+      const dir = path.join(root, sub);
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        if (name.includes('.tmp-')) continue;
+        const p = path.join(dir, name);
+        try {
+          const st = fs.statSync(p);
+          if (!st.isFile()) continue;
+          if (now - st.mtimeMs > maxAgeMs) {
+            freed += st.size;
+            fs.rmSync(p, { force: true });
+          }
+        } catch (_) {}
+      }
+    }
+    pruneCache(root, maxBytes, new Set());
+    return freed;
+  } catch (_) { return 0; }
 }
 
 function sha256File(file) {
@@ -1400,6 +1428,7 @@ module.exports = {
   cancel: cancelCurrent,
   shutdown: shutdownWorker,
   cacheRoot,
+  pruneCacheNow,
   getWorkerInfo: () => (worker && !worker.exited
     ? { running: true, pid: worker.pid, kind: worker.spec.kind }
     : { running: false, pid: currentProc && currentProc.workerPid || null, cancelling: !!(currentProc && currentProc.cancelled) })

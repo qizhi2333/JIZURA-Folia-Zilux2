@@ -37,6 +37,7 @@ files:
   - zilux2-orig.js
   - alpha-export.js
   - updater.js
+  - cache-cleanup.js
   - model-package.js
   - video-compress.js
   - gpu-health.cjs
