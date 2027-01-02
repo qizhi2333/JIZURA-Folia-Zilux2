@@ -22,9 +22,10 @@ import {
   rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
-import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { basename, copyFileSync, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
+import { isAsciiPath, resolveSdkDir, resolveAsciiStageRoot, prepareAsciiStageProject } from './android-stage-utils.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -117,15 +118,7 @@ function safeDirs(dir) {
 }
 
 function findSdk() {
-  const cands = [
-    process.env.ANDROID_HOME,
-    process.env.ANDROID_SDK_ROOT,
-    'C:/rea-env/android-sdk',
-  ].filter(Boolean);
-  for (const c of cands) {
-    if (existsSync(join(c, 'platforms', 'android-34', 'android.jar'))) return c;
-  }
-  return null;
+  return resolveSdkDir(process.env, []);
 }
 
 function runSyncStep(cmd, cmdArgs, opts = {}) {
@@ -366,6 +359,21 @@ try {
   console.log('▸ JDK patch 已镜像到 ASCII 目录（不修改 gradle.properties）');
 
   syncWebAssets();
+  const useAsciiStage = !isAsciiPath(ANDROID);
+  let asciiStageBase = null;
+  let buildAndroidDir = ANDROID;
+  if (useAsciiStage) {
+    const stageParent = resolveAsciiStageRoot(process.env, os.tmpdir());
+    asciiStageBase = join(stageParent, `run-${process.pid}-${Date.now()}`);
+    mkdirSync(asciiStageBase, { recursive: true });
+    buildAndroidDir = prepareAsciiStageProject({
+      androidDir: ANDROID,
+      repoNodeModules: join(ROOT, 'node_modules'),
+      stageRoot: asciiStageBase,
+      sdkDir: sdk,
+    });
+    console.log('▸ 仓库路径含非 ASCII 字符（原生 aapt2 易卡死），已自动在纯英文临时目录暂存工程编译');
+  }
 
   const classesDir = ensureGradleEmbedded(gradleHome);
   const lib = join(gradleHome, 'lib');
@@ -415,23 +423,33 @@ try {
       '-Dorg.gradle.jvmargs=' + daemonJvmArgs,
       '-cp', classpath,
       'GradleEmbedded',
-      ANDROID,
+      buildAndroidDir,
       gradleHome,
       TASK,
     ],
-    { cwd: ANDROID, env, stdio: 'inherit' },
+    { cwd: buildAndroidDir, env, stdio: 'inherit' },
   );
 
   child.on('exit', (code) => {
     if (code !== 0) {
+      if (asciiStageBase) { try { rmSync(asciiStageBase, { recursive: true, force: true }); } catch (_) {} }
       console.error('\n✗ 构建失败（exit ' + code + '）');
       process.exit(code == null ? 1 : code);
     }
     try {
-      const apk = join(ANDROID, 'app', 'build', 'outputs', 'apk', RELEASE ? 'release' : 'debug',
+      let apk = join(buildAndroidDir, 'app', 'build', 'outputs', 'apk', RELEASE ? 'release' : 'debug',
         RELEASE ? 'app-release-unsigned.apk' : 'app-debug.apk');
       if (!existsSync(apk)) throw new Error('构建成功但未找到预期 APK：' + apk);
       verifyApkNoModel(apk);
+      if (useAsciiStage) {
+        const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+        const distDir = join(ROOT, 'dist');
+        mkdirSync(distDir, { recursive: true });
+        const destApk = join(distDir, RELEASE ? `JIZURA-android-${pkg.version}-unsigned.apk` : `JIZURA-android-${pkg.version}.apk`);
+        copyFileSync(apk, destApk);
+        apk = destApk;
+      }
+      if (asciiStageBase) { try { rmSync(asciiStageBase, { recursive: true, force: true }); } catch (_) {} }
       console.log('✓ APK：' + apk);
       console.log('JZ_APK ' + apk);
     } catch (e) {
