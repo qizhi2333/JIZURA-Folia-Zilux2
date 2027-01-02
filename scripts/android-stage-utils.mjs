@@ -2,7 +2,7 @@
  * scripts/android-stage-utils.mjs
  * Pure helpers for Android builds that must run from an ASCII-only staging directory.
  */
-import { existsSync, mkdirSync, cpSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 export function isAsciiPath(p) {
@@ -67,9 +67,31 @@ export function prepareAsciiStageProject({ androidDir, repoNodeModules, stageRoo
       return !segs.some((seg) => seg === 'build' || seg === '.gradle' || seg === '.cxx');
     },
   });
-  const nmLink = join(stageRoot, 'node_modules');
-  if (!existsSync(nmLink) && repoNodeModules && existsSync(repoNodeModules)) {
-    symlinkSync(resolve(repoNodeModules), nmLink, 'junction');
+  // Copy @capacitor packages as real files (dereference symlinks, NEVER a junction that canonicalPath resolves back to non-ASCII).
+  const nmRoot = join(stageRoot, 'node_modules');
+  mkdirSync(nmRoot, { recursive: true });
+  if (repoNodeModules) {
+    const srcCap = join(repoNodeModules, '@capacitor');
+    if (existsSync(srcCap)) {
+      cpSync(srcCap, join(nmRoot, '@capacitor'), { recursive: true, dereference: true, force: true });
+    }
+  }
+  // Rewrite capacitor.settings.gradle so projectDir entries point to ASCII-only staged paths
+  const csPath = join(targetAndroid, 'capacitor.settings.gradle');
+  if (existsSync(csPath)) {
+    const nmNorm = nmRoot.replace(/\\/g, '/');
+    let cs = readFileSync(csPath, 'utf8').replace(/new File\(([^)]+)\)/g, (full, arg) => {
+      const m = String(arg).match(/['"]([^'"]+)['"]/);
+      if (!m) return full;
+      const norm = m[1].replace(/\\/g, '/');
+      const idx = norm.indexOf('node_modules/');
+      if (idx >= 0) {
+        const sub = norm.slice(idx + 'node_modules/'.length);
+        return `new File('${nmNorm}/${sub}')`;
+      }
+      return full;
+    });
+    writeFileSync(csPath, cs, 'utf8');
   }
   writeFileSync(join(targetAndroid, 'local.properties'), formatGradleLocalProperty('sdk.dir', sdkDir), 'utf8');
   if (!existsSync(join(targetAndroid, 'app', 'build.gradle'))) {
