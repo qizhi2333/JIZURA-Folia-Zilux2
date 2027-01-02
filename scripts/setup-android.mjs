@@ -58,6 +58,8 @@ const OVERRIDES = [
   'app/src/main/java/com/jizura/app/JizuraSaverPlugin.java',
   'app/src/main/java/com/jizura/app/JizuraAsrPlugin.java',
   'app/src/main/java/com/jizura/app/ModelPackageInstaller.java',
+  'app/src/main/java/com/jizura/app/AppUpdateCore.java',
+  'app/src/main/java/com/jizura/app/JizuraUpdaterPlugin.java',
   'README.md',
 ];
 

@@ -7,9 +7,11 @@
 import { BottomSheet } from '../components/BottomSheet';
 import type { SheetViewProps } from '../components/SheetHost';
 import { useI18n } from '../i18n';
+import { AppUpdaterPanel, useAppDisplayVersion } from '../features/AppUpdater';
 
 export function TermsSheet({ open, onClose }: SheetViewProps) {
   const { t } = useI18n();
+  const versionName = useAppDisplayVersion();
   return (
     <BottomSheet open={open} onClose={onClose} title={t('terms.title')} snap="half">
       <div className="jz-sec">
@@ -49,8 +51,9 @@ export function TermsSheet({ open, onClose }: SheetViewProps) {
         </p>
         <p className="jz-hint" style={{ marginTop: 8 }}>{t('terms.thanksAll')}</p>
         <p className="jz-hint" style={{ marginTop: 8, opacity: 0.7 }}>
-          {t('terms.version')}
+          {t('terms.version', { version: versionName })}
         </p>
+        <AppUpdaterPanel />
       </div>
     </BottomSheet>
   );

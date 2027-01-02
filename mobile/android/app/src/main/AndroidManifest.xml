@@ -37,6 +37,9 @@
     <!-- 33+ 通知权限（@capacitor/local-notifications 用于导出完成提醒） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 应用内更新：下载 APK 后调起系统安装器（Android 8+ 还需用户授予未知应用安装权限） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- 硬件特性（均为可选，缺失时仅相关功能降级，不阻止安装） -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 

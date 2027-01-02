@@ -13,6 +13,7 @@ import ExportTab from './tabs/ExportTab';
 import LyricsTab from './tabs/LyricsTab';
 import PreviewTab from './tabs/PreviewTab';
 import StyleTab from './tabs/StyleTab';
+import { SilentUpdateChecker } from './features/AppUpdater';
 
 /* 业务抽屉（12）：菜单 / 歌名艺人 / 语言 / 行详情 / 镜头手法 / 字体 / 颜色 / 高级 / 导出说明 / 初始化 / 条款 / 打轴说明 */
 import MenuSheet from './sheets/MenuSheet';
@@ -236,6 +237,7 @@ export default function App() {
       <ErrorBoundary>
         <SheetHost registry={registry}>
           <AppShell />
+          <SilentUpdateChecker />
         </SheetHost>
       </ErrorBoundary>
     </ThemeProvider>
