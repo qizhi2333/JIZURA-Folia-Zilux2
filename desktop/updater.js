@@ -3,10 +3,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, ipcMain, BrowserWindow, shell, net } = require('electron');
-const { fetchReleaseNotes, DEFAULT_REPO_WEB_URL, DEFAULT_TOTAL_TIMEOUT_MS } = require('./release-notes-parser.cjs');
+const {
+  fetchReleaseNotes,
+  DEFAULT_REPO_WEB_URL,
+  DEFAULT_RELEASES_API_URL,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+} = require('./release-notes-parser.cjs');
 
 const RELEASE_NOTES_TTL_MS = 10 * 60 * 1000;
 let releaseNotesCache = { at: 0, releases: [] };
+let releaseNotesInFlight = null;
 
 function getReleaseNotesCacheFile() {
   try { return path.join(app.getPath('userData'), 'release-notes-cache.json'); } catch (e) { return null; }
@@ -175,21 +181,50 @@ function bindIpc() {
     else await shell.openExternal(f);
     return { ok: true };
   });
-  ipcMain.handle('updater:release-notes-list', async () => {
-    try {
-      return await fetchReleaseNotes({
-        fetchText: createNetFetchText(),
-        cache: releaseNotesCache,
-        now: function () { return Date.now(); },
-        repoWebUrl: DEFAULT_REPO_WEB_URL,
-        cacheTtlMs: RELEASE_NOTES_TTL_MS,
-        totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
-        loadDiskCache: loadDiskReleaseNotesCache,
-        saveDiskCache: saveDiskReleaseNotesCache,
-      });
-    } catch (e) {
-      return { ok: false, releases: [] };
+  ipcMain.handle('updater:release-notes-list', async (_e, payload) => {
+    const req = payload && typeof payload === 'object' ? payload : {};
+    const forceRefresh = req.forceRefresh === true;
+    // 默认绝不调用 GitHub REST API（规避匿名 60 次/小时限额导致的 403）；
+    // 仅显式请求或环境变量开启时才允许在非 API 端点失败后用带 Accept 的 API 请求兜底。
+    const allowApiFallback = req.allowApiFallback === true || process.env.JIZURA_RELEASE_NOTES_API_FALLBACK === '1';
+
+    // 内存缓存命中（10 分钟 TTL）且非强制刷新时直接返回
+    if (!forceRefresh && Array.isArray(releaseNotesCache.releases) && releaseNotesCache.releases.length &&
+        Date.now() - releaseNotesCache.at < RELEASE_NOTES_TTL_MS) {
+      return { ok: true, releases: releaseNotesCache.releases };
     }
+
+    // 磁盘缓存新鲜（10 分钟内）时写入内存后直接返回，跨进程重启也避免重复请求
+    if (!forceRefresh && (!Array.isArray(releaseNotesCache.releases) || !releaseNotesCache.releases.length)) {
+      const disk = await loadDiskReleaseNotesCache();
+      if (disk && disk.releases.length && Date.now() - disk.at < RELEASE_NOTES_TTL_MS) {
+        releaseNotesCache = { at: disk.at, releases: disk.releases };
+        return { ok: true, releases: releaseNotesCache.releases };
+      }
+    }
+
+    if (releaseNotesInFlight && !forceRefresh) return releaseNotesInFlight;
+    releaseNotesInFlight = (async function () {
+      try {
+        return await fetchReleaseNotes({
+          fetchText: createNetFetchText(),
+          cache: releaseNotesCache,
+          now: function () { return Date.now(); },
+          repoWebUrl: DEFAULT_REPO_WEB_URL,
+          cacheTtlMs: forceRefresh ? 0 : RELEASE_NOTES_TTL_MS,
+          totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
+          loadDiskCache: loadDiskReleaseNotesCache,
+          saveDiskCache: saveDiskReleaseNotesCache,
+          allowApiFallback,
+          apiUrl: DEFAULT_RELEASES_API_URL,
+        });
+      } catch (e) {
+        return { ok: false, releases: [] };
+      } finally {
+        releaseNotesInFlight = null;
+      }
+    })();
+    return releaseNotesInFlight;
   });
 }
 

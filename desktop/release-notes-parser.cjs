@@ -8,6 +8,7 @@
  */
 
 const DEFAULT_REPO_WEB_URL = 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2';
+const DEFAULT_RELEASES_API_URL = 'https://api.github.com/repos/qizhi2333/JIZURA-Folia-Zilux2/releases?per_page=30';
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟
 const DEFAULT_TOTAL_TIMEOUT_MS = 12000; // 单次总超时 12s
 const MAX_TAG_PAGE_FETCH = 5; // 最多补齐前 5 个空正文 tag 页
@@ -105,6 +106,14 @@ function toOutputTag(rawTag) {
   return String(rawTag || '').replace(/^v/i, '');
 }
 
+/* 把各种时间字符串（ISO / RFC2822 / GitHub datetime 属性）规范化为 ISO 字符串；无效时返回 '' */
+function toIsoDate(value) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s) return '';
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? new Date(t).toISOString() : '';
+}
+
 function extractXmlTag(block, tagName) {
   const re = new RegExp('<' + tagName + '(?:\\s[^>]*)?>([\\s\\S]*?)<\\/' + tagName + '>', 'i');
   const m = block.match(re);
@@ -155,11 +164,17 @@ function parseReleasesAtom(xmlText, opts) {
     if (/^.*\bprerelease\b.*$/im.test(body)) continue;
     if (!body && !name) continue;
 
+    const publishedAt = toIsoDate(
+      stripInlineText(extractXmlTag(block, 'published')) ||
+      stripInlineText(extractXmlTag(block, 'updated'))
+    );
+
     out.push({
       tag,
       name: name || rawTag,
       body,
       url: linkUrl || (repoWebUrl + '/releases/tag/' + encodeURIComponent(rawTag)),
+      publishedAt,
     });
   }
   return out;
@@ -223,6 +238,7 @@ function finalizeList(list, repoWebUrl) {
       name: name || rawTag,
       body: typeof item.body === 'string' ? item.body : String(item.body || ''),
       url: buildReleaseUrl(repoWebUrl, rawTag || ('v' + tag), item.url || ''),
+      publishedAt: toIsoDate(item.publishedAt),
     });
   }
   return out;
@@ -274,7 +290,17 @@ function parseReleasesHtml(htmlText, opts) {
     }
 
     const body = findMarkdownBodyInSlice(slice);
-    return { tag: toOutputTag(rawTag), name: name || rawTag, body, url: buildReleaseUrl(repoWebUrl, rawTag, href) };
+    let publishedAt = '';
+    const timeRe = /<time\b([^>]*)\/?>/gi;
+    let tm;
+    while ((tm = timeRe.exec(slice)) !== null) {
+      const dm = tm[1].match(/\bdatetime\s*=\s*["']([^"']+)["']/i);
+      if (dm && dm[1]) {
+        const iso = toIsoDate(decodeHtmlEntities(dm[1]));
+        if (iso) { publishedAt = iso; break; }
+      }
+    }
+    return { tag: toOutputTag(rawTag), name: name || rawTag, body, url: buildReleaseUrl(repoWebUrl, rawTag, href), publishedAt };
   }
 
   if (headings.length) {
@@ -349,6 +375,10 @@ function parseTagPageHtml(htmlText, tag, opts) {
     name: name || wantedTag,
     body,
     url: repoWebUrl + '/releases/tag/' + encodeURIComponent(wantedTag),
+    publishedAt: (function () {
+      const m = html.match(/<time\b[^>]*\bdatetime\s*=\s*["']([^"']+)["'][^>]*>/i);
+      return m ? toIsoDate(decodeHtmlEntities(m[1])) : '';
+    })(),
   };
 }
 
@@ -411,6 +441,7 @@ async function fillMissingBodies(list, ctx) {
           item.body = body;
           if (parsed.name && (!item.name || item.name === rawTag)) item.name = parsed.name;
         }
+        if (!item.publishedAt && parsed && parsed.publishedAt) item.publishedAt = parsed.publishedAt;
       }
     } catch (e) { /* 单个 tag 页失败不影响其他条目 */ }
   }
@@ -418,7 +449,44 @@ async function fillMissingBodies(list, ctx) {
 
 function stripInternalFields(list) {
   return (list || []).map(function (r) {
-    return { tag: String(r.tag || ''), name: String(r.name || ''), body: String(r.body || ''), url: String(r.url || '') };
+    return {
+      tag: String(r.tag || ''),
+      name: String(r.name || ''),
+      body: String(r.body || ''),
+      url: String(r.url || ''),
+      publishedAt: toIsoDate(r.publishedAt),
+    };
+  });
+}
+
+/* 可选的 API 兜底解析：只在显式传入 apiUrl 且非 API 端点全部失败时调用（带 Accept 头） */
+async function fetchViaApiFallback(apiUrl, ctx) {
+  const res = await callFetchText(ctx.fetchText, apiUrl, {
+    headers: { 'User-Agent': 'JIZURA-Desktop', 'Accept': 'application/vnd.github+json' },
+    timeoutMs: Math.max(500, ctx.deadline - Date.now()),
+    signal: makeBudgetSignal(Math.max(500, ctx.deadline - Date.now())),
+  });
+  if (res.status < 200 || res.status >= 300 || !res.text) return [];
+  let arr;
+  try { arr = JSON.parse(res.text); } catch (e) { return []; }
+  if (!Array.isArray(arr)) return [];
+  const items = [];
+  for (const r of arr) {
+    if (!r || typeof r !== 'object' || !r.tag_name || r.draft || r.prerelease) continue;
+    const rawTag = String(r.tag_name);
+    const name = String(r.name || rawTag);
+    if (hasPrereleaseOrDraftMarker(name)) continue;
+    items.push({
+      tag: toOutputTag(rawTag),
+      name,
+      body: typeof r.body === 'string' ? r.body : String(r.body || ''),
+      url: buildReleaseUrl(ctx.repoWebUrl, rawTag, String(r.html_url || '')),
+      publishedAt: toIsoDate(r.published_at || r.created_at),
+    });
+  }
+  return finalizeList(items, ctx.repoWebUrl).map(function (x) {
+    const src = items.find(function (it) { return it.tag === x.tag; });
+    return Object.assign({}, x, { publishedAt: src ? src.publishedAt : '' });
   });
 }
 
@@ -434,6 +502,7 @@ function stripInternalFields(list) {
  *   - loadDiskCache: 可选 async () => ({ at, releases } | null)
  *   - saveDiskCache: 可选 async (releases, at) => void
  *   - totalTimeoutMs: 单次拉取总超时（默认 12s）
+ *   - apiUrl / allowApiFallback: 可选，默认不请求 api.github.com；仅显式开启时在非 API 端点失败后兜底
  */
 async function fetchReleaseNotes(options) {
   const opts = options || {};
@@ -482,6 +551,8 @@ async function fetchReleaseNotes(options) {
   }
 
   const ctx = { fetchText, repoWebUrl, deadline };
+  const apiUrl = String(opts.apiUrl || '').trim();
+  const allowApiFallback = opts.allowApiFallback === true && Boolean(apiUrl);
 
   // 1) 首选 GitHub releases.atom（不走 api.github.com，规避匿名 API 403 限流）
   try {
@@ -501,7 +572,7 @@ async function fetchReleaseNotes(options) {
     }
   } catch (e) { /* 继续回退 HTML */ }
 
-  // 2) 回退 /releases 页面 HTML
+  // 2) 回退 /releases 页面 HTML（仍为非 API 公开页面，不受匿名 API 限额影响）
   if (deadline - Date.now() > 200) {
     try {
       const rem = Math.max(500, deadline - Date.now());
@@ -521,15 +592,28 @@ async function fetchReleaseNotes(options) {
     } catch (e) { /* 继续走缓存兜底 */ }
   }
 
+  // 3) 仅在调用方显式允许时回退 api.github.com（带 Accept: application/vnd.github+json）
+  if (allowApiFallback && deadline - Date.now() > 200) {
+    try {
+      const viaApi = await fetchViaApiFallback(apiUrl, ctx);
+      if (viaApi.length) {
+        await storeCache(viaApi);
+        return { ok: true, releases: stripInternalFields(viaApi) };
+      }
+    } catch (e) { /* 回退缓存 */ }
+  }
+
   return fallbackCached();
 }
 
 module.exports = {
   DEFAULT_REPO_WEB_URL,
+  DEFAULT_RELEASES_API_URL,
   DEFAULT_CACHE_TTL_MS,
   DEFAULT_TOTAL_TIMEOUT_MS,
   decodeHtmlEntities,
   htmlToPlainText,
+  toIsoDate,
   parseReleasesAtom,
   parseReleasesHtml,
   parseTagPageHtml,

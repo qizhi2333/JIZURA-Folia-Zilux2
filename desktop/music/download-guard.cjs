@@ -6,7 +6,7 @@
  *   1. 私网/回环/链路本地/CGNAT/ULA/IPv4-mapped IPv6 地址识别；
  *   2. URL 协议白名单（默认仅 https，http 需显式域名后缀白名单）与字面量 IP 拦截；
  *   3. DNS 全量解析校验（任一 IP 命中私网即拒绝，防 DNS rebinding），底层连接固定到已校验 IP；
- *   4. 逐跳手动跟随重定向（每一跳重新做 URL/DNS 校验），默认强制 TLS 证书校验；
+ *   4. 逐跳手动跟随重定向（每一跳重新做 URL/DNS 校验），强制 TLS 证书校验（不开放关闭开关）；
  *   5. content-length 与流式字节双重大小上限、整体超时、AbortSignal 取消；
  *   6. 所有结果统一返回 { ok: true, ... } 或 { ok: false, code, error }，不向调用方抛未捕获异常。
  */
@@ -277,8 +277,8 @@ function defaultTransport(targetUrl, reqOpts) {
     const options = {
       method: reqOpts.method || 'GET',
       headers: reqOpts.headers || {},
-      // 默认强制校验 TLS 证书；仅在显式 insecureTls === true 时关闭
-      rejectUnauthorized: reqOpts.insecureTls === true ? false : true,
+      // 音频下载始终强制校验 TLS 证书，不提供关闭证书校验的开关
+      rejectUnauthorized: true,
     };
     if (net.isIP(cleanHost) === 0) {
       const pinned = createPinnedLookup(reqOpts.ips);
@@ -355,7 +355,8 @@ async function fetchAudioSafely(urlString, opts) {
   const maxRedirects = Number.isInteger(Number(options.maxRedirects)) && Number(options.maxRedirects) >= 0
     ? Number(options.maxRedirects) : DEFAULT_MAX_REDIRECTS;
   const userAgent = typeof options.userAgent === 'string' && options.userAgent ? options.userAgent : DEFAULT_USER_AGENT;
-  const insecureTls = options.insecureTls === true; // 绝不默认开启
+  // 强制 TLS 证书校验：忽略外部传入的 insecureTls，绝不允许降级为不校验证书
+  const insecureTls = false;
   const externalSignal = options.signal || null;
   const transport = typeof options.transport === 'function' ? options.transport : defaultTransport;
   const allowHttpHosts = Array.isArray(options.allowHttpHosts) ? options.allowHttpHosts : undefined;

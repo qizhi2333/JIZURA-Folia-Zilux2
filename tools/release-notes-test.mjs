@@ -95,6 +95,7 @@ const RELEASES_HTML_FIXTURE = `<!doctype html><html><body>
       <div class="release-entry">
         <h2 class="mb-2"><a href="/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.7">v2.2.7</a></h2>
         <div class="labels"><span class="Label">Latest</span></div>
+        <time datetime="2026-12-20T10:00:00Z"></time>
         <div class="markdown-body">
           <h3>主要更新</h3>
           <ul><li>时间轴拖动更流畅</li><li>修复音频 <b>403</b> 拉取失败 &amp; 重试逻辑</li></ul>
@@ -131,6 +132,7 @@ await test('parseReleasesAtom：提取 tag（去 v）/ name / 纯文本 body / u
   assert.equal(r0.tag, '2.2.7', 'tag 必须去掉开头 v（与 updater-ui.js computeMissedVersions 兼容）');
   assert.equal(r0.name, 'v2.2.7');
   assert.equal(r0.url, 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.7');
+  assert.equal(r0.publishedAt, '2026-12-20T10:00:00.000Z', 'publishedAt 应从 <updated>/<published> 提取为 ISO 字符串');
   assert.ok(!/<[a-z/]/i.test(r0.body), 'body 不应残留 HTML 标签：' + r0.body);
   assert.ok(r0.body.includes('优化时间轴拖拽 & 随机编排'), 'HTML 实体 &amp; 应解码为 &');
   assert.ok(r0.body.includes('修复导入音频失败') && r0.body.includes('支持 v2.2.7 热更新'));
@@ -168,6 +170,7 @@ await test('parseReleasesHtml：从发布列表页提取 tag（去 v）、标题
   assert.ok(list[0].body.includes('修复音频 403 拉取失败 & 重试逻辑'));
   assert.ok(!list[0].body.includes('<li>') && !list[0].body.includes('<ul>'));
   assert.equal(list[0].url, 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.7');
+  assert.equal(list[0].publishedAt, '2026-12-20T10:00:00.000Z', 'HTML 列表应从 <time datetime> 提取 publishedAt');
   assert.equal(list[1].tag, '2.2.6');
   assert.equal(list[1].name, '版本 2.2.6');
   assert.ok(list[1].body.includes('紧急修复安装器路径问题'));
@@ -211,7 +214,9 @@ await test('① api.github.com 即使 403 也绝不调用；atom 200 + 空正文
   assert.deepEqual(out.releases.map((r) => r.tag), ['2.2.7', '2.2.6', '2.2.5']);
   assert.equal(out.releases[2].body, '版本 2.2.5 来自 tag 页补齐的正文', '空 content 条目应从 tag 页补齐正文');
   assert.ok(out.releases.every((r) => typeof r.tag === 'string' && typeof r.name === 'string' && typeof r.body === 'string' && typeof r.url === 'string'));
-  assert.ok(out.releases.every((r) => Object.keys(r).sort().join(',') === 'body,name,tag,url'), '返回条目字段必须与原 API 一致');
+  assert.ok(out.releases.every((r) => Object.keys(r).sort().join(',') === 'body,name,publishedAt,tag,url'), '返回条目字段必须包含 tag/name/body/url/publishedAt');
+  assert.ok(out.releases.every((r) => typeof r.publishedAt === 'string' && (!r.publishedAt || !Number.isNaN(Date.parse(r.publishedAt)))), 'publishedAt 必须是字符串（有值时为合法 ISO 时间）');
+  assert.equal(out.releases[0].publishedAt, '2026-12-20T10:00:00.000Z');
   assert.equal(urls.some((u) => u.includes('api.github.com')), false, '绝不请求 api.github.com');
   assert.deepEqual(urls, [
     DEFAULT_REPO_WEB_URL + '/releases.atom',
@@ -256,7 +261,7 @@ await test('② atom 网络失败/非 200 时回退 /releases HTML 成功', asyn
 
 await test('③ 全部网络失败但有缓存（内存过期缓存 / loadDiskCache 磁盘缓存）时返回缓存且不抛错', async () => {
   const cachedReleases = [
-    { tag: '2.2.1', name: 'v2.2.1', body: '旧版本缓存说明', url: 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.1' },
+    { tag: '2.2.1', name: 'v2.2.1', body: '旧版本缓存说明', url: 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.1', publishedAt: '2026-11-01T00:00:00.000Z' },
   ];
   const failFetch = async () => { throw new Error('offline'); };
 
@@ -379,6 +384,7 @@ await test('updater:release-notes-list 在 GitHub API 403 时仍返回 {ok:true,
     assert.ok(remoteVers.includes('2.2.7'));
     assert.ok(remoteMap['2.2.7'].body.includes('优化时间轴拖拽 & 随机编排'));
     assert.ok(remoteMap['2.2.5'].body.includes('tag 页补齐'));
+    assert.equal(remoteMap['2.2.7'].publishedAt, '2026-12-20T10:00:00.000Z');
     // 本地缓存文件已写入临时 userData
     assert.ok(fs.existsSync(path.join(tmpDir, 'release-notes-cache.json')), '本地缓存文件应写入 userData');
   } finally {
@@ -390,6 +396,136 @@ await test('updater:release-notes-list 在 GitHub API 403 时仍返回 {ok:true,
 await test('updater.js 源码不再包含 api.github.com 请求字符串', () => {
   const src = fs.readFileSync(path.join(ROOT, 'desktop', 'updater.js'), 'utf8');
   assert.equal(src.includes('api.github.com'), false);
+});
+
+/* ============================ 4. updater:release-notes-list 映射 / 回退 / 缓存 ============================ */
+section('4. updater:release-notes-list 数据映射、非 API 回退与缓存（mock net.fetch，零外网）');
+
+async function runUpdaterIpcScenario({ netFetch, callPayload, preWriteDiskCache }) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jz-updater-scenario-'));
+  if (preWriteDiskCache) {
+    fs.writeFileSync(path.join(tmpDir, 'release-notes-cache.json'), JSON.stringify(preWriteDiskCache), 'utf8');
+  }
+  const calls = [];
+  const fakeElectron = {
+    app: {
+      isPackaged: false,
+      getVersion: () => '2.2.7',
+      getPath: (name) => (name === 'userData' ? tmpDir : os.tmpdir()),
+    },
+    ipcMain: {
+      _handlers: {},
+      handle(ch, fn) { this._handlers[ch] = fn; },
+    },
+    BrowserWindow: { getAllWindows: () => [] },
+    shell: { openExternal: async () => {} },
+    net: {
+      fetch: async (url, opts) => {
+        calls.push({ url: String(url), headers: (opts && opts.headers) || {} });
+        return netFetch(String(url), opts || {});
+      },
+    },
+  };
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') return fakeElectron;
+    if (request === 'electron-updater') throw new Error('electron-updater should not load in this test');
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    const uPath = path.join(ROOT, 'desktop', 'updater.js');
+    delete require.cache[require.resolve(uPath)];
+    const updater = require(uPath);
+    updater.attach(null);
+    const handler = fakeElectron.ipcMain._handlers['updater:release-notes-list'];
+    const r = await handler({}, callPayload);
+    return { r, calls, tmpDir };
+  } finally {
+    Module._load = origLoad;
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
+  }
+}
+
+await test('atom 与 API 同时失败（API 403）时回退 /releases HTML，映射 tag/name/body/url/publishedAt 且不请求 API', async () => {
+  const { r, calls } = await runUpdaterIpcScenario({
+    netFetch: async (url) => {
+      if (url.includes('api.github.com')) return { ok: false, status: 403, text: async () => 'rate limit' };
+      if (url.endsWith('/releases.atom')) return { ok: false, status: 503, text: async () => '' };
+      if (url.endsWith('/releases')) return { ok: true, status: 200, text: async () => RELEASES_HTML_FIXTURE };
+      return { ok: false, status: 404, text: async () => '' };
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.releases.map((x) => x.tag), ['2.2.7', '2.2.6']);
+  for (const item of r.releases) {
+    assert.deepEqual(Object.keys(item).sort(), ['body', 'name', 'publishedAt', 'tag', 'url']);
+    assert.equal(typeof item.name, 'string');
+    assert.equal(typeof item.body, 'string');
+    assert.equal(typeof item.url, 'string');
+    assert.equal(typeof item.publishedAt, 'string');
+  }
+  assert.equal(r.releases[0].publishedAt, '2026-12-20T10:00:00.000Z');
+  assert.equal(calls.some((c) => c.url.includes('api.github.com')), false, '默认绝不请求 API');
+  assert.deepEqual(calls.map((c) => c.url), [DEFAULT_REPO_WEB_URL + '/releases.atom', DEFAULT_REPO_WEB_URL + '/releases']);
+});
+
+await test('非 API 全失败且未显式开启 allowApiFallback 时绝不请求 API（返回 ok:false）', async () => {
+  const { r, calls } = await runUpdaterIpcScenario({
+    netFetch: async () => ({ ok: false, status: 403, text: async () => 'forbidden' }),
+  });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.releases, []);
+  assert.equal(calls.some((c) => c.url.includes('api.github.com')), false);
+});
+
+await test('显式 allowApiFallback:true 时非 API 失败后回退 API，携带 Accept: application/vnd.github+json 且正确映射 published_at', async () => {
+  const apiBody = JSON.stringify([
+    { tag_name: 'v2.2.7', name: 'v2.2.7', body: 'API 兜底正文', html_url: 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.7', draft: false, prerelease: false, published_at: '2026-12-21T01:02:03Z' },
+    { tag_name: 'v2.3.0-beta', name: 'beta', body: 'pre', draft: false, prerelease: true, published_at: '2026-12-22T00:00:00Z' },
+    { tag_name: 'v2.2.4-draft', name: 'draft', body: 'draft', draft: true, prerelease: false },
+  ]);
+  const { r, calls } = await runUpdaterIpcScenario({
+    callPayload: { allowApiFallback: true },
+    netFetch: async (url) => {
+      if (url.includes('api.github.com')) return { ok: true, status: 200, text: async () => apiBody };
+      return { ok: false, status: 503, text: async () => '' };
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.releases.length, 1, 'draft 与 prerelease 都应过滤');
+  assert.deepEqual(r.releases[0], {
+    tag: '2.2.7',
+    name: 'v2.2.7',
+    body: 'API 兜底正文',
+    url: 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.7',
+    publishedAt: '2026-12-21T01:02:03.000Z',
+  });
+  const apiCall = calls.find((c) => c.url.includes('api.github.com'));
+  assert.ok(apiCall, '显式开启后应回退请求 API');
+  assert.equal(apiCall.headers['Accept'], 'application/vnd.github+json', 'API 请求必须携带 Accept 头');
+  assert.ok(calls.findIndex((c) => c.url.endsWith('/releases')) < calls.findIndex((c) => c.url.includes('api.github.com')), 'API 兜底必须在非 API 端点之后');
+});
+
+await test('磁盘缓存 10 分钟 TTL 内命中时零网络请求；过期且网络失败时用磁盘缓存兜底', async () => {
+  const diskCache = {
+    at: Date.now(),
+    releases: [{ tag: '2.2.6', name: 'v2.2.6', body: '磁盘缓存正文', url: 'https://github.com/qizhi2333/JIZURA-Folia-Zilux2/releases/tag/v2.2.6', publishedAt: '2026-12-10T08:30:00.000Z' }],
+  };
+  const fresh = await runUpdaterIpcScenario({
+    preWriteDiskCache: diskCache,
+    netFetch: async () => { throw new Error('fresh disk cache should not hit network'); },
+  });
+  assert.equal(fresh.r.ok, true);
+  assert.equal(fresh.calls.length, 0, '新鲜磁盘缓存命中时零网络请求');
+  assert.equal(fresh.r.releases[0].body, '磁盘缓存正文');
+
+  const stale = await runUpdaterIpcScenario({
+    preWriteDiskCache: { at: Date.now() - 11 * 60 * 1000, releases: diskCache.releases },
+    netFetch: async () => { throw new Error('network offline'); },
+  });
+  assert.equal(stale.r.ok, true);
+  assert.ok(stale.calls.length >= 2, '过期磁盘缓存应先尝试网络（atom + HTML）');
+  assert.equal(stale.r.releases[0].body, '磁盘缓存正文', '网络失败时用磁盘缓存兜底');
 });
 
 console.log('\n== 摘要 ==');

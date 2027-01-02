@@ -198,6 +198,52 @@ await test('① 真实请求 http://127.0.0.1:<port>/ok（无白名单无 lookup
   assert.equal(hits, 0);
 });
 
+await test('fetchAudioSafely 端到端拦截 10/172.16-31/192.168/169.254/::1/fc00::/fd00:: 字面量与 DNS 解析结果（零请求发出）', async () => {
+  let transportCalls = 0;
+  const transport = async () => {
+    transportCalls += 1;
+    return { statusCode: 200, headers: {}, bodyStream: Readable.from(['secret']) };
+  };
+  const literalUrls = [
+    'http://10.1.2.3/a.mp3',
+    'https://10.255.255.255/a.mp3',
+    'http://172.16.0.1/a.mp3',
+    'https://172.31.255.255/a.mp3',
+    'http://192.168.0.1/a.mp3',
+    'https://192.168.255.254/a.mp3',
+    'http://169.254.1.1/a.mp3',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://[::1]/a.mp3',
+    'https://[fc00::1]/a.mp3',
+    'https://[fdff:ffff::1]/a.mp3',
+    'https://[::ffff:192.168.1.2]/a.mp3',
+  ];
+  for (const u of literalUrls) {
+    const r = await fetchAudioSafely(u, { transport });
+    assert.equal(r.ok, false, u + ' 必须拒绝');
+    assert.equal(r.code, 'private-ip', u + ' 错误码应为 private-ip，实际 ' + r.code);
+  }
+  // DNS 解析到上述私网段（域名形式 + http 白名单后缀匹配）也必须全部拒绝且不调用 transport
+  const dnsTargets = [
+    ['a.internal-music.test', '10.20.30.40'],
+    ['b.internal-music.test', '172.20.1.1'],
+    ['c.internal-music.test', '192.168.100.2'],
+    ['metadata.internal-music.test', '169.254.169.254'],
+    ['loop6.internal-music.test', '::1'],
+    ['ula6.internal-music.test', 'fd12:3456:789a::99'],
+  ];
+  for (const [host, ip] of dnsTargets) {
+    const r = await fetchAudioSafely('http://' + host + '/a.mp3', {
+      allowHttpHosts: ['internal-music.test'],
+      lookup: async () => [{ address: ip, family: ip.includes(':') ? 6 : 4 }],
+      transport,
+    });
+    assert.equal(r.ok, false, host + ' (' + ip + ') 必须拒绝');
+    assert.equal(r.code, 'private-ip', host + ' 错误码应为 private-ip');
+  }
+  assert.equal(transportCalls, 0, '所有内网目标都必须在发起 transport 前拦截');
+});
+
 /* ============================ 3. 重定向逐跳校验 ============================ */
 section('3. 重定向逐跳安全校验');
 
@@ -309,6 +355,17 @@ await test('③ transport mock 200 返回正确字节、contentType，并携带�
   assert.equal(captured.reqOpts.headers['Referer'], 'https://www.kugou.com/');
   assert.equal(captured.reqOpts.headers['Accept'], '*/*');
   assert.equal(captured.reqOpts.insecureTls, false, 'insecureTls 默认必须为 false');
+
+  // 即使调用方显式传入 insecureTls: true，download-guard 也强制校验证书（insecureTls 恒为 false）
+  const forcedTls = await fetchAudioSafely('https://cdn.example.test/tls-enforce.mp3', {
+    lookup: publicLookup,
+    insecureTls: true,
+    transport: async (url, reqOpts) => {
+      assert.equal(reqOpts.insecureTls, false, 'insecureTls:true 也不得关闭 TLS 校验');
+      return { statusCode: 200, headers: { 'content-type': 'audio/mpeg' }, bodyStream: Readable.from([Buffer.from('ok')]) };
+    },
+  });
+  assert.equal(forcedTls.ok, true);
 
   // 显式 opts.referer 覆盖 & qq referer
   const r2 = await fetchAudioSafely('https://sjy6.stream.qqmusic.qq.com/a.m4a', {
@@ -720,7 +777,7 @@ await test('preload.js 暴露 music.cancelAudioDownload（send music:cancel-audi
   }
 });
 
-await test('desktop/ 下不再有无条件 rejectUnauthorized: false（仅 download-guard 显式 insecureTls===true 分支允许）', () => {
+await test('desktop/ 下不存在 rejectUnauthorized: false 或未校验证书的 net.fetch 回退', () => {
   const files = [];
   function walk(dir) {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -737,13 +794,18 @@ await test('desktop/ 下不再有无条件 rejectUnauthorized: false（仅 downl
     const lines = src.split(/\r?\n/);
     lines.forEach((line, idx) => {
       if (/rejectUnauthorized\s*:\s*false/.test(line)) {
-        const rel = path.relative(ROOT, f).replace(/\\/g, '/');
-        if (rel === 'desktop/music/download-guard.cjs' && line.includes('insecureTls === true')) return;
-        offenders.push(rel + ':' + (idx + 1) + ': ' + line.trim());
+        offenders.push(path.relative(ROOT, f).replace(/\\/g, '/') + ':' + (idx + 1) + ': ' + line.trim());
       }
     });
   }
-  assert.deepEqual(offenders, [], '发现无条件关闭 TLS 证书校验的代码');
+  assert.deepEqual(offenders, [], '发现关闭 TLS 证书校验的代码');
+
+  // music 相关文件不得使用忽略证书错误的 net.fetch 配置或自签忽略代理回退
+  for (const rel of ['desktop/music.js', 'desktop/music/download-guard.cjs', 'desktop/music/index.cjs', 'desktop/music/kugou.cjs']) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(/rejectUnauthorized\s*:\s*false/.test(src), false, rel + ' 不允许 rejectUnauthorized:false');
+    assert.equal(/NODE_TLS_REJECT_UNAUTHORIZED/.test(src), false, rel + ' 不允许修改 NODE_TLS_REJECT_UNAUTHORIZED');
+  }
 });
 
 console.log('\n== 摘要 ==');
