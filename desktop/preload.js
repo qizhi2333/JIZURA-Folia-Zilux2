@@ -71,9 +71,17 @@ const api = {
 
   /* ---- 本地语音识别字幕（whisper.cpp） ---- */
   asrStatus: () => ipcRenderer.invoke('jz:asr-status'),
+  asrModelStatus: () => ipcRenderer.invoke('jz:asr-model-status'),
   asrSetModelDir: (dir) => ipcRenderer.invoke('jz:asr-set-model-dir', dir || ''),
   asrOpenModelDir: () => ipcRenderer.invoke('jz:asr-open-model-dir'),
   asrInstallModelZip: (zipPath) => ipcRenderer.invoke('jz:asr-install-model-zip', zipPath || ''),
+  asrImportModelFolder: (folderPath) => ipcRenderer.invoke('jz:asr-import-model-folder', folderPath || ''),
+  onAsrModelChanged: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    const h = (_e, data) => fn(data || {});
+    ipcRenderer.on('jz:asr-model-changed', h);
+    return () => ipcRenderer.removeListener('jz:asr-model-changed', h);
+  },
   asrPickAudio: () => ipcRenderer.invoke('jz:asr-pick-audio'),
   asrTranscribe: (payload) => ipcRenderer.invoke('jz:asr-transcribe', payload || {}),
   asrCancel: () => ipcRenderer.invoke('jz:asr-cancel'),

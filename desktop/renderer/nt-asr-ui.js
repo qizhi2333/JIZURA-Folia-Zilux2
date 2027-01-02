@@ -35,9 +35,11 @@
       '    <div class="nt-row"><button class="nt-btn2 primary" id="ntAsrPick">选择音频 / 视频…</button><span class="nt-asr-file" id="ntAsrFile">尚未选择文件</span></div>',
       '    <div id="ntAsrModelBox" style="margin:6px 0 10px;padding:9px 12px;border-radius:8px;background:rgba(139,123,240,.07);border:1px solid rgba(139,123,240,.22);font-size:12px;line-height:1.65">',
       '      <div id="ntAsrModelStatus">正在检测识别模型…</div>',
+      '      <div id="ntAsrRuntimeStatus" style="margin-top:2px;color:var(--jz-tx2)"></div>',
       '      <div style="color:var(--jz-tx3);font-size:11.5px" id="ntAsrModelPath"></div>',
       '      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">',
-      '        <button type="button" class="nt-btn2 primary" id="ntAsrInstallZip">📦 安装独立模型包 (.zip)…</button>',
+      '        <button type="button" class="nt-btn2 primary" id="ntAsrInstallZip">📦 导入模型包 (.zip)…</button>',
+      '        <button type="button" class="nt-btn2" id="ntAsrImportFolder">📂 导入已解压模型文件夹…</button>',
       '        <button type="button" class="nt-btn2" id="ntAsrSetDir">📁 指定模型文件夹…</button>',
       '        <button type="button" class="nt-btn2" id="ntAsrOpenDir">打开默认存放目录</button>',
       '      </div>',
@@ -68,22 +70,40 @@
     refreshStatus();
   }
   function refreshStatus() {
-    var hint = $('ntAsrHint'), mst = $('ntAsrModelStatus'), mp = $('ntAsrModelPath');
+    var hint = $('ntAsrHint'), mst = $('ntAsrModelStatus'), rst = $('ntAsrRuntimeStatus'), mp = $('ntAsrModelPath');
     if (!hasBridge()) { if (hint) hint.textContent = '当前环境没有本地识别桥（仅内置桌面版可用）'; return; }
     Promise.resolve(global.jzNative.asrStatus && global.jzNative.asrStatus()).then(function (st) {
       if (!st) return;
       var modelDesc = st.engine === 'whisper' ? 'Whisper large-v3' : 'SenseVoice';
       if (hint && st.ok) hint.textContent = '模型：' + modelDesc + (st.separate ? ' + Demucs 人声分离' : '') + (st.vad ? ' + Silero VAD' : '') + '（本地离线）';
-      else if (hint) hint.textContent = st.modelReady ? '运行组件异常：' + (st.error || '未知') : '未检测到识别模型（v2.2.0 起模型独立分发）';
+      else if (hint) hint.textContent = !st.modelReady
+        ? '尚未导入语音模型。模型通过网盘/群单独下载（安装包不附带模型），导入完成后即可直接识别（自动热加载）。'
+        : '运行组件状态：' + ((st.runtime && st.runtime.error) || st.error || '异常');
       if (mst) {
+        var ms = st.modelStatus || {};
+        var tags = [];
+        tags.push('SenseVoice ' + (ms.sensevoice ? '✓' : '未安装'));
+        tags.push('Whisper ' + (ms.whisper ? '✓' : '未安装'));
+        tags.push('人声分离 ' + (ms.demucs ? '✓' : '未安装'));
+        tags.push('VAD ' + (ms.vad ? '✓' : '未安装'));
         mst.innerHTML = st.modelReady
-          ? '<span style="color:#6ee7a0">● 已检测到识别模型</span>（' + (st.models || []).join(' / ') + '）'
-          : '<span style="color:#fbbf24">● 尚未安装识别模型</span>：本版安装包不再捆绑约 2.4GB 的 ONNX 模型，请点下方按钮安装独立模型包（或手动解压到默认目录）。';
+          ? '<span style="color:#6ee7a0">● 语音模型已安装</span>：' + esc(tags.join(' · '))
+          : '<span style="color:#fbbf24">● 尚未安装语音模型（安装包不附带模型）</span>：请从网盘或群公告下载模型包（手机/Windows 通用分包或小包），点下方「导入模型包 (.zip)」，或手动解压到默认目录。';
+      }
+      if (rst) {
+        var rt = st.runtime || {};
+        rst.innerHTML = rt.ready
+          ? '<span style="color:#6ee7a0">● 运行组件正常</span>（jizura-asr.exe + ffmpeg.exe 随包提供）'
+          : '<span style="color:#f87171">● 运行组件异常</span>：' + esc(rt.error || '未找到 jizura-asr.exe / ffmpeg.exe，请重新安装主程序');
       }
       if (mp) mp.textContent = '当前模型目录：' + (st.modelDir || '—') + (st.modelDir !== st.defaultModelDir ? ('　|　默认存放位置：' + st.defaultModelDir) : '');
       if (mp) mp.title = '默认存放位置：' + (st.defaultModelDir || '');
       window.__ntLastAsrModelStatus = st;
     }).catch(function () {});
+  }
+  function notifyToast(msg) {
+    var el = $('toast');
+    if (el) { el.textContent = msg; el.hidden = false; clearTimeout(notifyToast._t); notifyToast._t = setTimeout(function () { el.hidden = true; }, 4000); }
   }
   function bindModal(m) {
     $('ntAsrX').addEventListener('click', closeModal);
@@ -93,15 +113,44 @@
     $('ntAsrStop').addEventListener('click', cancelAsr);
     $('ntAsrApply').addEventListener('click', applyToTimeline);
     var zipB = $('ntAsrInstallZip'); if (zipB) zipB.addEventListener('click', function () {
-      zipB.disabled = true; zipB.textContent = '⏳ 正在解压模型包（约 2.4GB，请稍候）…';
+      if (zipB.disabled) return;
+      asrState.importing = true;
+      zipB.disabled = true; zipB.textContent = '⏳ 正在导入模型包，请稍候…';
       global.jzNative.asrInstallModelZip('').then(function (r) {
-        zipB.disabled = false; zipB.textContent = '📦 安装独立模型包 (.zip)…';
-        if (r && r.ok) toast('模型包已安装到：' + r.modelDir); else if (r && !r.canceled) alert(r.error || '模型包安装失败');
+        asrState.importing = false;
+        zipB.disabled = false; zipB.textContent = '📦 导入模型包 (.zip)…';
+        if (r && r.ok) notifyToast('模型包已导入到：' + r.modelDir);
+        else if (r && !r.canceled) alert(r.error || '模型包导入失败');
         refreshStatus();
-      }).catch(function (e) { zipB.disabled = false; zipB.textContent = '📦 安装独立模型包 (.zip)…'; alert('安装失败：' + (e && e.message || e)); });
+      }).catch(function (e) {
+        asrState.importing = false;
+        zipB.disabled = false; zipB.textContent = '📦 导入模型包 (.zip)…';
+        alert('导入失败：' + ((e && e.message) || e));
+      });
     });
     var dirB = $('ntAsrSetDir'); if (dirB) dirB.addEventListener('click', function () {
-      global.jzNative.asrSetModelDir('').then(function (r) { if (r && r.ok) { toast('已指定模型目录：' + r.modelDir); refreshStatus(); } });
+      global.jzNative.asrSetModelDir('').then(function (r) {
+        if (r && r.ok) {
+          notifyToast(r.modelReady ? ('已指定模型目录：' + r.modelDir) : ('已记住目录：' + r.modelDir + '（该目录暂未检测到完整模型文件）'));
+          refreshStatus();
+        }
+      });
+    });
+    var folderB = $('ntAsrImportFolder'); if (folderB) folderB.addEventListener('click', function () {
+      if (folderB.disabled) return;
+      asrState.importing = true;
+      folderB.disabled = true; folderB.textContent = '⏳ 正在导入模型文件夹…';
+      global.jzNative.asrImportModelFolder('').then(function (r) {
+        asrState.importing = false;
+        folderB.disabled = false; folderB.textContent = '📂 导入已解压模型文件夹…';
+        if (r && r.ok) notifyToast('模型文件夹已导入到：' + r.modelDir);
+        else if (r && !r.canceled) alert(r.error || '模型文件夹导入失败');
+        refreshStatus();
+      }).catch(function (e) {
+        asrState.importing = false;
+        folderB.disabled = false; folderB.textContent = '📂 导入已解压模型文件夹…';
+        alert('导入失败：' + ((e && e.message) || e));
+      });
     });
     var openB = $('ntAsrOpenDir'); if (openB) openB.addEventListener('click', function () {
       global.jzNative.asrOpenModelDir();
@@ -117,6 +166,13 @@
     });
     if (global.jzNative && typeof global.jzNative.onAsrProgress === 'function') {
       global.jzNative.onAsrProgress(function (d) {
+        if (d && d.kind === 'model-import' && asrState.importing) {
+          var zb = $('ntAsrInstallZip');
+          var fb = $('ntAsrImportFolder');
+          var target = (fb && fb.disabled) ? fb : zb;
+          if (target) target.textContent = '⏳ ' + (d.stage || '导入中') + ' ' + Math.round(d.percent || 0) + '%';
+          return;
+        }
         if (!asrState.running) return;
         asrState.progress = d.percent || 0; asrState.stage = d.stage || ''; asrState.detail = d.detail || '';
         renderProgress();
