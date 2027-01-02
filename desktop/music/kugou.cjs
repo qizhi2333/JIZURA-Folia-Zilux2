@@ -93,7 +93,6 @@ function legacyPlayInfo(hash) {
     u.searchParams.set('cmd', 'playInfo');
     u.searchParams.set('hash', hash);
     const req = https.get(u, {
-      rejectUnauthorized: false,
       headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36' },
     }, function (res) {
       let d = '';

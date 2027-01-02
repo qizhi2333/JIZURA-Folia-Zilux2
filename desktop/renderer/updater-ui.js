@@ -191,7 +191,11 @@
         var remoteVers = r.releases.map(function (x) { return x.tag; });
         var merged = computeMissedVersions(fromV, targetVer, remoteVers);
         if (!merged.length) merged = [targetVer];
-        r.releases.forEach(function (x) { stateObj.remoteMap[x.tag] = x; });
+        r.releases.forEach(function (x) {
+          if (!x || x.tag == null) return;
+          stateObj.remoteMap[normVer(x.tag)] = x;
+          stateObj.remoteMap[x.tag] = x;
+        });
         stateObj.versions = merged; stateObj.curIdx = merged.length - 1;
         renderBody();
       }).catch(function () {});
