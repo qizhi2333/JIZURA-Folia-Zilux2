@@ -1,12 +1,15 @@
 package com.jizura.app;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.net.Uri;
+import android.os.StatFs;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 
 import androidx.activity.result.ActivityResult;
@@ -27,7 +30,6 @@ import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineStream;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,13 +38,21 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * JizuraAsr —— 安卓端本地语音识别字幕（SenseVoice + sherpa-onnx）。
  *
- * 模型内置在 APK assets/asr/，首次调用 ensureModel() 复制到应用私有目录。
+ * 模型不随 APK 捆绑：通过 importModelZip() / importModelDir() 导入到应用私有目录
+ * {@code filesDir/sensevoice/}（直接包含 model.int8.onnx 与 tokens.txt）。
  * 文件通过系统 SAF 选择器取得 content:// URI，直接交给 MediaExtractor；
  * 音频在设备本地解码 / 推理，不上传。
  */
@@ -51,10 +61,23 @@ public class JizuraAsrPlugin extends Plugin {
     private static final String MODEL_DIR = "sensevoice";
     private static final String MODEL_FILE = "model.int8.onnx";
     private static final String TOKENS_FILE = "tokens.txt";
-    /* 内置资产的精确大小：只认完整文件，避免上次复制中断后
-       “文件存在但已截断”被误判为模型就绪。 */
-    private static final long MODEL_BYTES = 239_233_841L;
-    private static final long TOKENS_BYTES = 315_894L;
+    private static final long MIN_MODEL_BYTES = 50L * 1024L * 1024L;
+    private static final long MIN_TOKENS_BYTES = 10L * 1024L;
+
+    private final AtomicBoolean importInProgress = new AtomicBoolean(false);
+
+    private ModelPackageInstaller.SpaceProvider statFsSpaceProvider() {
+        return new ModelPackageInstaller.SpaceProvider() {
+            @Override
+            public long getUsableSpace(File dir) {
+                File probe = dir;
+                while (probe != null && !probe.exists()) probe = probe.getParentFile();
+                if (probe == null) return 0L;
+                StatFs stat = new StatFs(probe.getAbsolutePath());
+                return stat.getAvailableBytes();
+            }
+        };
+    }
 
     private void notifyProgress(PluginCall call, int percent, String stage) {
         if (call == null) return;
@@ -136,17 +159,18 @@ public class JizuraAsrPlugin extends Plugin {
         new Thread(() -> {
             try {
                 File dir = modelDir();
-                boolean ok = isComplete(new File(dir, MODEL_FILE), MODEL_BYTES)
-                    && isComplete(new File(dir, TOKENS_FILE), TOKENS_BYTES);
-                if (!ok && assetExists(MODEL_FILE) && assetExists(TOKENS_FILE)) {
-                    copyAssetAtomic(MODEL_FILE, new File(dir, MODEL_FILE));
-                    copyAssetAtomic(TOKENS_FILE, new File(dir, TOKENS_FILE));
-                    ok = true;
-                }
+                File model = new File(dir, MODEL_FILE);
+                File tokens = new File(dir, TOKENS_FILE);
+                boolean ok = isModelReady(model, tokens);
                 JSObject ret = new JSObject();
                 ret.put("ok", ok);
+                ret.put("installed", ok);
                 ret.put("dir", dir.getAbsolutePath());
-                ret.put("bytes", ok ? new File(dir, MODEL_FILE).length() + new File(dir, TOKENS_FILE).length() : 0);
+                ret.put("modelBytes", model.isFile() ? model.length() : 0);
+                ret.put("tokensBytes", tokens.isFile() ? tokens.length() : 0);
+                ret.put("bytes", ok ? model.length() + tokens.length() : 0);
+                ret.put("freeBytes", freeBytes(dir));
+                if (!ok) ret.put("error", "尚未安装语音模型");
                 call.resolve(ret);
             } catch (Exception e) {
                 call.resolve(error(e));
@@ -154,33 +178,373 @@ public class JizuraAsrPlugin extends Plugin {
         }).start();
     }
 
-    private boolean assetExists(String name) {
-        try (InputStream in = getContext().getAssets().open("asr/" + name)) {
-            return in != null;
-        } catch (IOException e) {
-            return false;
+    @PluginMethod
+    public void modelStatus(final PluginCall call) {
+        new Thread(() -> {
+            try {
+                File dir = modelDir();
+                File model = new File(dir, MODEL_FILE);
+                File tokens = new File(dir, TOKENS_FILE);
+                boolean ok = isModelReady(model, tokens);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("installed", ok);
+                ret.put("modelBytes", model.isFile() ? model.length() : 0);
+                ret.put("tokensBytes", tokens.isFile() ? tokens.length() : 0);
+                ret.put("freeBytes", freeBytes(dir));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.resolve(error(e));
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void importModelZip(final PluginCall call) {
+        String uri = call.getString("uri");
+        if (uri != null && !uri.trim().isEmpty()) {
+            importZipAsync(call, Uri.parse(uri.trim()));
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                "application/zip", "application/x-zip-compressed", "application/octet-stream"
+            });
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(call, intent, "importModelZipResult");
+        } catch (Exception firstError) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivityForResult(call, fallback, "importModelZipResult");
+            } catch (Exception e) {
+                call.resolve(error(e));
+            }
         }
     }
 
-    private static boolean isComplete(File file, long expectedBytes) {
-        return file.isFile() && file.length() == expectedBytes;
+    @ActivityCallback
+    private void importModelZipResult(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() == Activity.RESULT_CANCELED) {
+            call.resolve(cancelled());
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null
+                || result.getData().getData() == null) {
+            call.resolve(error(new IOException("未选择有效的模型压缩包")));
+            return;
+        }
+        importZipAsync(call, result.getData().getData());
     }
 
-    /** 先写 .part 再原子替换，避免复制中断后留下“看起来存在”的坏模型。 */
-    private void copyAssetAtomic(String name, File dest) throws IOException {
-        File temp = new File(dest.getParentFile(), dest.getName() + ".part");
-        try (InputStream in = getContext().getAssets().open("asr/" + name);
-             OutputStream out = new FileOutputStream(temp)) {
-            byte[] b = new byte[65536];
+    private void importZipAsync(final PluginCall call, final Uri uri) {
+        if (!importInProgress.compareAndSet(false, true)) {
+            call.resolve(error(new IllegalStateException("已有模型导入任务正在进行，请稍候")));
+            return;
+        }
+        notifyProgress(call, 1, "导入模型...");
+        new Thread(() -> {
+            try {
+                InputStream in = getContext().getContentResolver().openInputStream(uri);
+                if (in == null) throw new IOException("无法读取所选模型包（content:// 打开失败）");
+                File target = modelDir();
+                File tempParent = target.getParentFile();
+                ModelPackageInstaller.InstallResult result = ModelPackageInstaller.installZip(
+                    in, target, tempParent,
+                    ModelPackageInstaller.DEFAULT_MAX_ENTRY_BYTES,
+                    ModelPackageInstaller.DEFAULT_MAX_TOTAL_BYTES,
+                    statFsSpaceProvider(),
+                    (percent, stage) -> notifyProgress(call, percent,
+                        stage == null || stage.isEmpty() ? "导入模型..." : "导入模型... " + stage));
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("bytes", result.totalBytes);
+                ret.put("message", result.message);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.resolve(error(e));
+            } finally {
+                importInProgress.set(false);
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void importModelDir(final PluginCall call) {
+        String uri = call.getString("uri");
+        if (uri != null && !uri.trim().isEmpty()) {
+            importDirAsync(call, Uri.parse(uri.trim()));
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            startActivityForResult(call, intent, "importModelDirResult");
+        } catch (Exception e) {
+            call.resolve(error(e));
+        }
+    }
+
+    @ActivityCallback
+    private void importModelDirResult(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() == Activity.RESULT_CANCELED) {
+            call.resolve(cancelled());
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null
+                || result.getData().getData() == null) {
+            call.resolve(error(new IOException("未选择有效的模型文件夹")));
+            return;
+        }
+        importDirAsync(call, result.getData().getData());
+    }
+
+    private void importDirAsync(final PluginCall call, final Uri treeUri) {
+        if (!importInProgress.compareAndSet(false, true)) {
+            call.resolve(error(new IllegalStateException("已有模型导入任务正在进行，请稍候")));
+            return;
+        }
+        notifyProgress(call, 1, "扫描模型文件夹...");
+        new Thread(() -> {
+            File tempDir = null;
+            try {
+                File filesDir = getContext().getFilesDir();
+                tempDir = new File(filesDir, ".import-src-" + System.currentTimeMillis());
+                if (!tempDir.mkdirs() && !tempDir.isDirectory()) {
+                    throw new IOException("无法创建模型导入临时目录");
+                }
+                copyTreeModelToLocal(treeUri, tempDir, call);
+                File target = modelDir();
+                ModelPackageInstaller.InstallResult result = ModelPackageInstaller.installDirectory(
+                    tempDir, target, target.getParentFile(),
+                    ModelPackageInstaller.DEFAULT_MAX_ENTRY_BYTES,
+                    ModelPackageInstaller.DEFAULT_MAX_TOTAL_BYTES,
+                    statFsSpaceProvider(),
+                    (percent, stage) -> notifyProgress(call, percent,
+                        stage == null || stage.isEmpty() ? "导入模型文件夹..." : "导入模型... " + stage));
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("bytes", result.totalBytes);
+                ret.put("message", result.message);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.resolve(error(e));
+            } finally {
+                importInProgress.set(false);
+                deleteRecursively(tempDir);
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void deleteModel(final PluginCall call) {
+        new Thread(() -> {
+            try {
+                boolean ok = ModelPackageInstaller.deleteInstalledModel(modelDir());
+                if (!ok) {
+                    call.resolve(error(new IOException("部分模型文件正在占用或无法删除，请稍后重试")));
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.resolve(error(e));
+            }
+        }).start();
+    }
+
+    /**
+     * 纯框架 API（DocumentsContract + ContentResolver）遍历 SAF 目录树，
+     * 把 model.int8.onnx / tokens.txt / manifest.json 复制到本地临时目录，零额外依赖。
+     */
+    private void copyTreeModelToLocal(Uri treeUri, File destRoot, PluginCall call) throws Exception {
+        ContentResolver resolver = getContext().getContentResolver();
+        Uri rootDocUri;
+        try {
+            if (DocumentsContract.isTreeUri(treeUri)) {
+                String docId = DocumentsContract.getTreeDocumentId(treeUri);
+                rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            } else {
+                rootDocUri = treeUri;
+            }
+        } catch (Exception e) {
+            rootDocUri = treeUri;
+        }
+
+        // 广度优先遍历目录树（限制深度 8 层），收集候选文件（名称 -> uri）
+        Map<String, Uri> found = new HashMap<>();
+        Set<String> visitedDocIds = new HashSet<>();
+        Queue<DirNode> queue = new LinkedList<>();
+        String rootDocId = safeDocumentId(rootDocUri, treeUri);
+        queue.offer(new DirNode(rootDocUri, rootDocId, 0));
+        visitedDocIds.add(rootDocId != null ? rootDocId : rootDocUri.toString());
+
+        while (!queue.isEmpty()) {
+            DirNode node = queue.poll();
+            if (node.depth > 8) continue;
+            Uri childrenUri = null;
+            String docId = node.documentId != null ? node.documentId : safeDocumentId(node.uri, treeUri);
+            if (docId != null) {
+                try {
+                    childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+                } catch (Exception ignored) {
+                    childrenUri = null;
+                }
+            }
+            if (childrenUri == null) continue;
+            Cursor cursor = null;
+            try {
+                cursor = resolver.query(childrenUri, new String[] {
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                }, null, null, null);
+                if (cursor == null) continue;
+                while (cursor.moveToNext()) {
+                    String childDocId = cursor.getString(0);
+                    String displayName = cursor.getString(1);
+                    String mime = cursor.getString(2);
+                    if (displayName == null || childDocId == null) continue;
+                    Uri childUri;
+                    try {
+                        childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId);
+                    } catch (Exception ex) {
+                        continue;
+                    }
+                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                    if (isDir) {
+                        String key = visitedKey(childDocId, childUri);
+                        if (node.depth < 8 && !visitedDocIds.contains(key)) {
+                            visitedDocIds.add(key);
+                            queue.offer(new DirNode(childUri, childDocId, node.depth + 1));
+                        }
+                    } else if (MODEL_FILE.equals(displayName) || TOKENS_FILE.equals(displayName)
+                        || "manifest.json".equals(displayName)) {
+                        // 同名文件优先保留离根目录更近的副本（广度优先天然先遇到上层）
+                        if (!found.containsKey(displayName)) found.put(displayName, childUri);
+                    }
+                }
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+        }
+
+        Uri modelUri = found.get(MODEL_FILE);
+        Uri tokensUri = found.get(TOKENS_FILE);
+        if (modelUri == null || tokensUri == null) {
+            throw new IOException("所选文件夹内未找到 " + MODEL_FILE + " 和 " + TOKENS_FILE
+                + "（请确认选中模型所在文件夹或其上一级目录）");
+        }
+        notifyProgress(call, 10, "导入模型... 复制权重");
+        copyUriToFile(modelUri, new File(destRoot, MODEL_FILE), call, 10, 55);
+        notifyProgress(call, 58, "导入模型... 复制词表");
+        copyUriToFile(tokensUri, new File(destRoot, TOKENS_FILE), call, 58, 78);
+        Uri manifestUri = found.get("manifest.json");
+        if (manifestUri != null) {
+            try {
+                copyUriToFile(manifestUri, new File(destRoot, "manifest.json"), call, 78, 80);
+            } catch (Exception ignored) {
+                // 非必需元数据读取失败时按无清单包走体积校验
+            }
+        }
+    }
+
+    private static final class DirNode {
+        final Uri uri;
+        final String documentId;
+        final int depth;
+
+        DirNode(Uri uri, String documentId, int depth) {
+            this.uri = uri;
+            this.documentId = documentId;
+            this.depth = depth;
+        }
+    }
+
+    private static String visitedKey(String docId, Uri fallback) {
+        return docId != null ? docId : fallback.toString();
+    }
+
+    private String safeDocumentId(Uri docUri, Uri treeUri) {
+        try {
+            if (DocumentsContract.isDocumentUri(getContext(), docUri)) return DocumentsContract.getDocumentId(docUri);
+        } catch (Exception ignored) {
+            // 忽略非法 document uri
+        }
+        return docUri.getLastPathSegment();
+    }
+
+    private void copyUriToFile(Uri uri, File dest, PluginCall call, int fromPercent, int toPercent)
+        throws IOException {
+        long copied = 0L;
+        long lastNotify = System.currentTimeMillis();
+        InputStream raw = getContext().getContentResolver().openInputStream(uri);
+        if (raw == null) throw new IOException("无法读取所选文件：" + uri);
+        try (InputStream in = new java.io.BufferedInputStream(raw);
+             OutputStream out = new java.io.BufferedOutputStream(new FileOutputStream(dest))) {
+            byte[] buf = new byte[65536];
             int n;
-            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                copied += n;
+                long now = System.currentTimeMillis();
+                if (now - lastNotify >= 300) {
+                    lastNotify = now;
+                    int p = fromPercent + (int) Math.min(toPercent - fromPercent - 1,
+                        (copied * (toPercent - fromPercent)) / (260L * 1024L * 1024L));
+                    notifyProgress(call, p, "导入模型...");
+                }
+            }
+            out.flush();
         } catch (IOException e) {
             //noinspection ResultOfMethodCallIgnored
-            temp.delete();
+            dest.delete();
             throw e;
         }
-        if (dest.exists() && !dest.delete()) throw new IOException("无法替换旧模型文件：" + dest);
-        if (!temp.renameTo(dest)) throw new IOException("无法保存模型文件：" + dest);
+    }
+
+    private static void deleteRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] list = f.listFiles();
+            if (list != null) for (File c : list) deleteRecursively(c);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    private static boolean isModelReady(File model, File tokens) {
+        return model.isFile() && model.length() >= MIN_MODEL_BYTES
+            && tokens.isFile() && tokens.length() >= MIN_TOKENS_BYTES;
+    }
+
+    private static long freeBytes(File dir) {
+        try {
+            File probe = dir;
+            while (probe != null && !probe.exists()) probe = probe.getParentFile();
+            if (probe == null) return 0L;
+            StatFs stat = new StatFs(probe.getAbsolutePath());
+            return stat.getAvailableBytes();
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static JSObject cancelled() {
+        JSObject ret = new JSObject();
+        ret.put("ok", false);
+        ret.put("cancelled", true);
+        return ret;
     }
 
     @PluginMethod
@@ -197,8 +561,8 @@ public class JizuraAsrPlugin extends Plugin {
                 File modelDir = modelDir();
                 File model = new File(modelDir, MODEL_FILE);
                 File tokens = new File(modelDir, TOKENS_FILE);
-                if (!model.isFile() || !tokens.isFile()) {
-                    call.resolve(error(new IllegalStateException("语音模型未就绪：" + modelDir)));
+                if (!isModelReady(model, tokens)) {
+                    call.resolve(error(new IllegalStateException("尚未安装语音模型")));
                     return;
                 }
                 notifyProgress(call, 15, "解码音频");
