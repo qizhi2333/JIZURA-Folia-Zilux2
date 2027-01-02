@@ -173,6 +173,36 @@ export function stageKugouVendor() {
     copyDereferenced(dep.dir, join(KUGOU_DEPS_STAGE, ...dep.name.split('/')));
   }
   console.log(`▸ staged ${deps.length} runtime dependencies for kugoumusicapi into .pkg-stage/kugou-deps/`);
+
+  // Pre-pack smoke check: simulate the final installed layout
+  //   <tmp>/resources/music-vendor/{kugoumusicapi, @neteasecloudmusicapienhanced, @yakult-green-tea}
+  // and require('kugoumusicapi') via NODE_PATH just like desktop/music.js does.
+  const tmpRoot = join(tmpdir(), `jz-kugou-stage-verify-${process.pid}-${Date.now()}`);
+  try {
+    const targetMv = join(tmpRoot, 'resources', 'music-vendor');
+    mkdirSync(targetMv, { recursive: true });
+    copyDereferenced(vendorSrc, join(targetMv, 'kugoumusicapi'));
+    copyDereferenced(KUGOU_DEPS_STAGE, join(targetMv, 'kugoumusicapi', 'node_modules'));
+    const probe = spawnSync(process.execPath, [
+      '-e',
+      "const path=require('node:path'),Module=require('node:module');" +
+      "process.env.NODE_PATH=path.resolve(process.argv[1]);Module._initPaths();" +
+      "const api=require('kugoumusicapi');if(typeof api.search!=='function')process.exit(2);" +
+      "console.log('kugoumusicapi load OK ('+Object.keys(api).length+' exports)');",
+      targetMv,
+    ], {
+      cwd: tmpRoot,
+      encoding: 'utf8',
+      env: (() => { const e = { ...process.env }; delete e.NODE_PATH; return e; })(),
+      windowsHide: true,
+    });
+    if (probe.status !== 0) {
+      throw new Error(`staged kugoumusicapi failed to load with its staged node_modules: ${probe.stderr || probe.stdout}`);
+    }
+    console.log('▸ staged kugoumusicapi load check:', String(probe.stdout || '').trim());
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
 }
 
 export function cleanupStage() {
