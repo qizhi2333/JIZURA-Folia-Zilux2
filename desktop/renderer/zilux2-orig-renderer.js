@@ -132,6 +132,7 @@
     if (p.mode !== 'zilux2') return Promise.resolve(false);
     var d = buildDoc(s);
     var payload = {
+      sentAt: Date.now(),
       mode: resolveMode(modeOverride || p.zilux2Mode || 'wenflash'),
       track: d.track, doc: d.doc, durationMs: d.durationMs,
       positionMs: (tOverride != null ? tOverride : (s.t || 0)) * 1000,
@@ -139,13 +140,16 @@
       spectrum: null, styles: buildStyles(p)
     };
     lastMirrorPayload = payload;
+    // Keep SSE styles in sync with postMessage payload mode (used by floating preview iframe,
+    // which only subscribes to SSE /state + /events and never receives postMessage).
+    payload.styles['zilux2.lumiere'] = payload.mode;
     try { if (nb() && nb().push) nb().push(toLiveFrame(payload, p)); } catch (e) {}
     return sendToFrame(payload, 1200);
   }
 
   function buildStyles(p) {
     var pal = (global.J && global.J.ZILUX2 && global.J.ZILUX2.resolvePalette) ? global.J.ZILUX2.resolvePalette(p.zilux2Palette) : null;
-    var styles = { 'zilux2.lyricsBg': 'solid' };
+    var styles = { 'zilux2.lyricsBg': 'solid', 'zilux2.lumiere': resolveMode(p.zilux2Mode || 'wenflash') };
     if (pal) {
       try {
         var ov = {};
@@ -242,14 +246,25 @@
     };
   }
 
-  var lastPushAt = 0, lastPushSig = '', pushInFlight = false;
+  var lastPushAt = 0, lastPushSig = '', pushInFlight = false, pushDirty = false, lastSentT = -1;
   function pushTickThrottled(force) {
     var s = A() && A().state, p = s && s.project; if (!s || !p) return;
-    var sig = [p.zilux2Mode, p.zilux2Palette, JSON.stringify(s.timeline && s.timeline.clips ? s.timeline.clips.length : 0), Math.round((s.t || 0) * 5), !!s.playing, Math.round(s.t || 0)].join('|');
+    var docLen = s.plan && s.plan.lines ? s.plan.lines.length : 0;
+    var docTail = s.plan && s.plan.lines && docLen ? s.plan.lines[docLen - 1].text + ':' + s.plan.lines[docLen - 1].start : '';
+    var lyr = String(p.lyrics || ''), lyrHash = 0;
+    for (var li = 0; li < lyr.length; li++) lyrHash = ((lyrHash << 5) - lyrHash + lyr.charCodeAt(li)) | 0;
+    var sig = [p.zilux2Mode, p.zilux2Palette, p.zilux2Seed || 0, docLen, docTail, lyr.length, lyrHash, Math.round((s.t || 0) * 5), !!s.playing].join('|');
+    // Force immediate push on explicit seek / scrub (position jumped by >0.25s).
+    if (lastSentT >= 0 && Math.abs((s.t || 0) - lastSentT) > 0.25) force = true;
     var now = Date.now();
-    if (pushInFlight || (!force && sig === lastPushSig && now - lastPushAt < 180)) return;
+    if (pushInFlight) { pushDirty = true; return; }
+    if (!force && sig === lastPushSig && now - lastPushAt < 180) return;
     lastPushSig = sig; lastPushAt = now; pushInFlight = true;
-    pushState(null, null, null, null, !!force).catch(function () {}).finally(function () { pushInFlight = false; });
+    pushState(null, null, null, null, !!force).catch(function () {}).finally(function () {
+      pushInFlight = false;
+      lastSentT = (A() && A().state ? (A().state.t || 0) : s.t || 0);
+      if (pushDirty) { pushDirty = false; pushTickThrottled(true); }
+    });
   }
   function tick() {
     var a = A(); if (!a || !a.state || !a.state.project) return;
