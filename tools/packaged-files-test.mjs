@@ -91,20 +91,32 @@ for (const m of mainSrc.matchAll(/require\(\s*['"]\.\/([^'"]+)['"]\s*\)/g)) {
 }
 
 // 2. Renderer index.html <script src="...">
+// In packaged asar: renderer entry is renderer/index.html (desktop/renderer/index.html staged at root).
+// In dev mode: entry is desktop/renderer/index.html; both resolve ../../core/x to /core/x after URL normalization.
 const indexHtml = fs.readFileSync(path.join(DESKTOP, 'renderer', 'index.html'), 'utf8');
+const BUILD_CORE_GENERATED = new Set([
+  'renderer/legacy-ui.js',
+  'renderer/legacy-ui.raw.js',
+  'core/engine.js',
+  'core/mp4-muxer.js',
+  'core/tokens.css',
+]);
 let checkedScripts = 0;
 for (const m of indexHtml.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/g)) {
   const src = m[1].split('?')[0];
   if (/^https?:\/\//i.test(src)) continue;
-  // Resolve on disk relative to desktop/renderer/
-  const absOnDisk = path.resolve(DESKTOP, 'renderer', src);
-  const relDesktop = path.relative(DESKTOP, absOnDisk).replace(/\\/g, '/');
-  // Files staged into app.asar root are: main.js/preload.js/... (desktop root), core/** (from desktop/core mirror), renderer/** (desktop/renderer)
+  // Emulate browser URL resolution from packaged entry /renderer/index.html
+  const urlResolved = new URL(src, 'app://jizura/renderer/index.html');
+  const relAsar = decodeURIComponent(urlResolved.pathname).replace(/^\/+/, '');
+  // On-disk source location (for existence check): core/* lives at ROOT/core/*, renderer/* at desktop/renderer/*
+  const absOnDisk = relAsar.startsWith('core/')
+    ? path.join(ROOT, relAsar)
+    : path.join(DESKTOP, relAsar);
   checkedScripts++;
-  if (!isMatched(relDesktop, patterns)) {
-    missing.push(`index.html script ${src} -> ${relDesktop}`);
-  } else if (!fs.existsSync(absOnDisk) && !relDesktop.startsWith('core/')) {
-    missing.push(`index.html script does not exist on disk: ${src}`);
+  if (!isMatched(relAsar, patterns)) {
+    missing.push(`index.html script ${src} -> ${relAsar} not matched by electron-builder.yml files`);
+  } else if (!fs.existsSync(absOnDisk) && !BUILD_CORE_GENERATED.has(relAsar)) {
+    missing.push(`index.html script source missing on disk: ${src} (expected ${relAsar})`);
   }
 }
 
