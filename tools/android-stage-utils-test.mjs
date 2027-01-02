@@ -41,6 +41,9 @@ try {
   fs.writeFileSync(path.join(fakeAndroidNonAscii, 'app', 'build', 'stale.txt'), 'stale');
   const fakeNm = path.join(tmp, '项目目录', 'node_modules');
   fs.mkdirSync(fakeNm, { recursive: true });
+  fs.mkdirSync(path.join(fakeNm, '@capacitor', 'android', 'capacitor'), { recursive: true });
+  fs.writeFileSync(path.join(fakeNm, '@capacitor', 'android', 'capacitor', 'build.gradle'), '// fake cap android');
+  fs.writeFileSync(path.join(fakeAndroidNonAscii, 'capacitor.settings.gradle'), "include ':capacitor-android'\nproject(':capacitor-android').projectDir = new File('../../node_modules/@capacitor/android/capacitor')\n");
   const stageRoot = path.join(tmp, 'ascii-stage');
   const targetAndroid = prepareAsciiStageProject({
     androidDir: fakeAndroidNonAscii, repoNodeModules: fakeNm, stageRoot, sdkDir: goodSdk,
@@ -48,7 +51,11 @@ try {
   assert.ok(fs.existsSync(path.join(targetAndroid, 'app', 'src', 'keep.txt')));
   assert.ok(!fs.existsSync(path.join(targetAndroid, 'app', 'build')), 'stale build dir must not be copied');
   assert.ok(!fs.existsSync(path.join(targetAndroid, '.gradle')));
-  assert.ok(fs.existsSync(path.join(stageRoot, 'node_modules')), 'node_modules link missing');
+  assert.ok(fs.existsSync(path.join(stageRoot, 'node_modules')), 'node_modules dir missing');
+  assert.ok(!fs.lstatSync(path.join(stageRoot, 'node_modules')).isSymbolicLink(), 'node_modules must be a real directory, NOT a symlink/junction');
+  const rewrittenCs = fs.readFileSync(path.join(targetAndroid, 'capacitor.settings.gradle'), 'utf8');
+  assert.ok(rewrittenCs.includes(stageRoot.replace(/\\/g, '/')) || rewrittenCs.includes(stageRoot.replace(/\\/g, '\\')), 'capacitor.settings.gradle should reference staged ASCII path');
+  assert.ok(!rewrittenCs.includes('项目'), 'rewritten capacitor.settings.gradle must not contain non-ASCII repo path');
   assert.ok(isAsciiPath(stageRoot));
   void fakeAndroid;
 
