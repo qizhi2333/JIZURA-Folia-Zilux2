@@ -37,6 +37,8 @@ const DESKTOP = resolve(ROOT, 'desktop');
 const CORE_SRC = resolve(ROOT, 'core');
 const CORE_STAGE = resolve(DESKTOP, 'core');
 const PKG_STAGE = resolve(ROOT, '.pkg-stage');
+const RUNTIME_STAGE = resolve(DESKTOP, '.pkg-runtime');
+const RUNTIME_STAGE_NM = resolve(RUNTIME_STAGE, 'node_modules');
 const KUGOU_DEPS_STAGE = resolve(PKG_STAGE, 'kugou-deps');
 const DIST = resolve(ROOT, 'dist');
 const CONFIG_PATH = resolve(ROOT, 'electron-builder.yml');
@@ -205,9 +207,150 @@ export function stageKugouVendor() {
   }
 }
 
+
+/**
+ * Resolve package directory walking up node_modules from fromDir (dereferences symlinks).
+ */
+export function resolveRuntimePackageDir(pkgName, fromDir) {
+  let cur = resolve(fromDir);
+  const searchDirs = [cur];
+  // Also try workspace root node_modules explicitly
+  searchDirs.push(ROOT);
+  for (const start of searchDirs) {
+    let d = start;
+    while (true) {
+      const candidate = join(d, 'node_modules', ...pkgName.split('/'));
+      if (existsSync(join(candidate, 'package.json'))) return realpathOrSelf(candidate);
+      const parent = dirname(d);
+      if (parent === d) break;
+      d = parent;
+    }
+  }
+  return null;
+}
+
+export function collectRuntimeDependencyClosure(topNames, fromDir = DESKTOP) {
+  const result = new Map();
+  const queue = topNames.map((name) => ({ name, from: fromDir }));
+  while (queue.length) {
+    const { name, from } = queue.shift();
+    if (result.has(name)) continue;
+    const dir = resolveRuntimePackageDir(name, from);
+    if (!dir) throw new Error(`Required runtime package "${name}" not found (from ${from})`);
+    const pj = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    result.set(name, { name, version: pj.version, dir });
+    for (const dep of Object.keys(pj.dependencies || {})) {
+      queue.push({ name: dep, from: dir });
+    }
+  }
+  return [...result.values()];
+}
+
+/**
+ * Stage hoisted runtime dependencies (npm workspaces hoists electron-updater to repo root node_modules,
+ * which electron-builder misses when --projectDir is desktop/).
+ * Layout follows standard Node resolution: hoist compatible versions to root stage node_modules,
+ * nest conflicting versions inside the depending package's own node_modules.
+ */
+export function stageRuntimeNodeModules(topNames = ['electron-updater'], fromDir = DESKTOP) {
+  if (existsSync(RUNTIME_STAGE)) rmSync(RUNTIME_STAGE, { recursive: true, force: true });
+  mkdirSync(RUNTIME_STAGE_NM, { recursive: true });
+
+  function copyPkg(srcDir, destDir) {
+    mkdirSync(destDir, { recursive: true });
+    for (const ent of readdirSync(srcDir, { withFileTypes: true }).map((e) => e.name)) {
+      if (ent === 'node_modules' || ent === '.git' || ent === '.bin') continue;
+      const s = join(srcDir, ent);
+      const d = join(destDir, ent);
+      copyDereferenced(s, d);
+    }
+  }
+
+  function installPkg(name, srcDir, destPkgDir) {
+    copyPkg(srcDir, destPkgDir);
+    const pj = JSON.parse(readFileSync(join(srcDir, 'package.json'), 'utf8'));
+    for (const dep of Object.keys(pj.dependencies || {})) {
+      const depSrc = resolveRuntimePackageDir(dep, srcDir);
+      if (!depSrc) throw new Error(`Missing dependency "${dep}" required by "${name}"`);
+      const depPj = JSON.parse(readFileSync(join(depSrc, 'package.json'), 'utf8'));
+      const rootSlot = join(RUNTIME_STAGE_NM, ...dep.split('/'));
+      if (!existsSync(join(rootSlot, 'package.json'))) {
+        installPkg(dep, depSrc, rootSlot);
+      } else {
+        const rootV = JSON.parse(readFileSync(join(rootSlot, 'package.json'), 'utf8')).version;
+        if (rootV !== depPj.version) {
+          installPkg(dep, depSrc, join(destPkgDir, 'node_modules', ...dep.split('/')));
+        }
+      }
+    }
+  }
+
+  const closure = collectRuntimeDependencyClosure(topNames, fromDir);
+  for (const name of topNames) {
+    const src = resolveRuntimePackageDir(name, fromDir);
+    if (!src) throw new Error(`Missing top runtime package "${name}"`);
+    installPkg(name, src, join(RUNTIME_STAGE_NM, ...name.split('/')));
+  }
+  assertNoForbiddenModels(RUNTIME_STAGE);
+  console.log(`▸ staged ${closure.length} runtime npm package(s) for app.asar (${topNames.join(', ')}) into ${relative(ROOT, RUNTIME_STAGE_NM)}`);
+  return closure;
+}
+
+/**
+ * Post-pack gate: verify from REAL Electron runtime that require('electron-updater')
+ * resolves from inside app.asar (including all its transitive deps).
+ */
+export function verifyElectronUpdaterInAsar(unpackedDir, asarOverridePath) {
+  const asarPath = asarOverridePath || join(unpackedDir, 'resources', 'app.asar');
+  if (!existsSync(asarPath)) throw new Error('app.asar missing for runtime load test: ' + asarPath);
+  // Use the packaged Electron binary itself (its embedded Node + native asar loader) in ELECTRON_RUN_AS_NODE mode.
+  // This always works without needing node_modules/electron/dist (e.g. npm ci --ignore-scripts) and runs in <1s.
+  const electronExe = join(unpackedDir, process.platform === 'win32' ? 'JIZURA.exe' : 'JIZURA');
+  if (!existsSync(electronExe)) throw new Error('Packaged Electron binary missing for runtime load test: ' + electronExe);
+
+  const probeScript = [
+    "const path = require('node:path');",
+    "const Module = require('node:module');",
+    "const asarPath = process.env.JIZURA_TEST_ASAR_PATH;",
+    "const origLoad = Module._load;",
+    "Module._load = function (req, parent, isMain) {",
+    "  if (req === 'electron') {",
+    "    return { app: { getVersion: () => '0.0.0-test', getPath: () => process.env.TEMP || '/tmp', isPackaged: true, on: () => {}, whenReady: () => Promise.resolve() } };",
+    "  }",
+    "  return origLoad.call(this, req, parent, isMain);",
+    "};",
+    "try {",
+    "  const req = Module.createRequire(path.join(asarPath, 'updater.js'));",
+    "  const eu = req('electron-updater');",
+    "  if (!eu || !eu.autoUpdater || typeof eu.autoUpdater.checkForUpdates !== 'function') {",
+    "    console.error('INVALID_ELECTRON_UPDATER_EXPORT'); process.exit(4);",
+    "  }",
+    "  const ver = req('electron-updater/package.json').version;",
+    "  console.log('ELECTRON_UPDATER_ASAR_LOAD_OK version=' + ver);",
+    "  process.exit(0);",
+    "} catch (e) {",
+    "  console.error('ASAR_REQUIRE_FAILED: ' + (e && e.stack || e)); process.exit(3);",
+    "}",
+  ].join('\n');
+
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', JIZURA_TEST_ASAR_PATH: asarPath };
+  const r = spawnSync(electronExe, ['-e', probeScript], {
+    cwd: unpackedDir,
+    encoding: 'utf8',
+    timeout: 20000,
+    windowsHide: true,
+    env,
+  });
+  const combined = String(r.stdout || '') + '\n' + String(r.stderr || '');
+  if (r.status !== 0 || !combined.includes('ELECTRON_UPDATER_ASAR_LOAD_OK')) {
+    throw new Error(`electron-updater failed to load from packaged app.asar (exit ${r.status}): ${combined.slice(-1200)}`);
+  }
+}
+
+
 export function cleanupStage() {
   if (KEEP_STAGE) return;
-  for (const dir of [CORE_STAGE, PKG_STAGE]) {
+  for (const dir of [CORE_STAGE, PKG_STAGE, RUNTIME_STAGE]) {
     try { rmSync(dir, { recursive: true, force: true }); }
     catch (e) { console.warn(`⚠ failed to clean stage ${relative(ROOT, dir)}: ${e.message}`); }
   }
@@ -344,6 +487,13 @@ function verifyBuiltArtifacts() {
         assertAsarFilesModelFree('app.asar', walkAsarFiles(readAsarHeader(asarPath)));
       });
     }
+      check(`${relative(ROOT, asarPath)} runtime loads electron-updater from inside app.asar`, () => {
+        const files = walkAsarFiles(readAsarHeader(asarPath));
+        if (!files.includes('node_modules/electron-updater/package.json')) {
+          throw new Error('app.asar is missing node_modules/electron-updater/package.json');
+        }
+        verifyElectronUpdaterInAsar(candidate);
+      });
   }
 
   const nsisFiles = existsSync(DIST)
@@ -369,6 +519,15 @@ function verifyBuiltArtifacts() {
           if (x.status !== 0) throw new Error('failed to extract app.asar from NSIS installer');
           const extracted = join(tmp, ...asarEntry.split('/'));
           assertAsarFilesModelFree('app.asar inside NSIS', walkAsarFiles(readAsarHeader(extracted)));
+          const extractedFiles = walkAsarFiles(readAsarHeader(extracted));
+          if (!extractedFiles.includes('node_modules/electron-updater/package.json')) {
+            throw new Error('app.asar inside NSIS installer is missing node_modules/electron-updater/package.json');
+          }
+          // Verify the app.asar extracted from the NSIS installer itself loads electron-updater via the packaged Electron binary
+          const unpackedDir = join(DIST, 'win-unpacked');
+          if (existsSync(join(unpackedDir, 'resources', 'app.asar'))) {
+            verifyElectronUpdaterInAsar(unpackedDir, extracted);
+          }
         } finally {
           rmSync(tmp, { recursive: true, force: true });
         }
@@ -462,6 +621,7 @@ export function stageAll() {
   if (existsSync(PKG_STAGE)) rmSync(PKG_STAGE, { recursive: true, force: true });
   stageKugouVendor();
   assertNoForbiddenModels(KUGOU_DEPS_STAGE);
+  stageRuntimeNodeModules(['electron-updater', 'ws']);
 }
 
 const isEntryPoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

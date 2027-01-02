@@ -12,6 +12,11 @@ publish:
   releaseType: release
 
 files:
+  # Explicit runtime node_modules staged by scripts/build-desktop.mjs (hoisted deps like electron-updater)
+  - from: .pkg-runtime/node_modules
+    to: node_modules
+    filter:
+      - "**/*"
   - main.js
   - preload.js
   - asr.js
