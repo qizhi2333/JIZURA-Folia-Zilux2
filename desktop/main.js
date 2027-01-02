@@ -103,47 +103,114 @@ const SMOKE = process.argv.includes('--smoke-export');
 const REPRO = process.argv.includes('--repro');
 const SMOKE_OUT = path.resolve(argValue('smoke-out') || path.join(ROOT, 'tools', '.smoke-out'));
 /* ---- 软件渲染兜底 + 「GPU 崩溃自愈」 ----
-   本机实测：GPU 进程会以 exit_code=0xC0000005 直接 FATAL 退出。
-   默认启用硬件加速时，Chromium 会反复尝试初始化 / 回退，
-   表现为**界面周期性卡顿**（用户反馈的「有时候会很卡」正是此因）。
+   GPU 进程异常退出时先落盘健康记录（userData/gpu-health.json），不立刻降级：
+   偶发一次崩溃（驱动抖动 / 休眠唤醒）不应让所有后续启动永久退回软件渲染。
    策略：
-     ① 启动时若存在「上次 GPU 崩溃」标记 → 直接软件渲染（自愈，之后都稳定）；
-     ② 运行中检测到 GPU 进程异常退出 → 落标记；若发生在启动 30s 内（多半是
-        初始化失败），自动以软件渲染重启一次。标记已落 → 重启后不会再次触发，不会循环。
+     ① 24h 内累计 >= 2 次 GPU 崩溃 → 下次启动临时使用软件渲染（disableHardwareAcceleration）；
+     ② 若第 2 次崩溃发生在启动 30s 内（多半是初始化阶段崩溃），自动重启一次；
+        重启参数不追加 --soft-gpu，而是靠已落盘的 gpu-health.json 在启动时自然判定 SOFT_GPU；
+        重启标记 + count 阈值保证不会循环重启。
    覆盖方式：`--soft-gpu` 或 `JIZURA_SOFT_GPU=1` 强制软件渲染；
-             `--reset-gpu` 清除标记（换显卡驱动后可重新尝试硬件加速）。 */
-const SOFT_FLAG = path.join(app.getPath('userData'), 'soft-gpu.flag');
-function softGpuMarked() { try { return fs.existsSync(SOFT_FLAG); } catch (e) { return false; } }
-function markSoftGpu(reason) {
-  try { fs.writeFileSync(SOFT_FLAG, `${reason}\n${new Date().toISOString()}\n`, 'utf8'); } catch (e) { /* 忽略 */ }
+             `--reset-gpu` 清除 gpu-health.json 与旧 soft-gpu.flag（换驱动后恢复硬件加速）。 */
+const GPU_RELAUNCH_FLAG = '--gpu-crash-relaunch';
+let gpuHealth = null;
+try { gpuHealth = require('./gpu-health.cjs'); } catch (err) { console.error('[gpu] gpu-health 模块加载失败：' + (err && err.message)); }
+
+/* 路径统一在确定 userData 后再计算：SMOKE / REPRO 会把 userData 切到临时目录，
+   避免 GPU 健康读写或 --reset-gpu 触碰用户真实配置目录。 */
+if (SMOKE || REPRO) {
+  try { app.setPath('userData', path.join(os.tmpdir(), 'jizura-smoke-' + process.pid)); } catch (e) { /* 忽略 */ }
 }
-if (process.argv.includes('--reset-gpu')) { try { fs.rmSync(SOFT_FLAG, { force: true }); } catch (e) { /* 忽略 */ } }
+const GPU_HEALTH_FILE = path.join(app.getPath('userData'), 'gpu-health.json');
+const SOFT_FLAG = path.join(app.getPath('userData'), 'soft-gpu.flag');
+
+function clearGpuHealthFiles() {
+  for (const f of [GPU_HEALTH_FILE, GPU_HEALTH_FILE + '.tmp', SOFT_FLAG]) {
+    try { fs.rmSync(f, { force: true }); } catch (e) { /* 忽略 */ }
+  }
+}
+if (process.argv.includes('--reset-gpu')) clearGpuHealthFiles();
+
+function loadGpuHealthRecord() {
+  if (!gpuHealth) return { count: 0, lastAt: 0, reason: '' };
+  try {
+    if (fs.existsSync(GPU_HEALTH_FILE)) return gpuHealth.loadHealth(GPU_HEALTH_FILE);
+    /* 迁移旧版 soft-gpu.flag：
+       - mtime 在 24h 内 → 记 1 次历史崩溃，给一次改回硬件加速的机会；24h 内再崩一次（count=2）才降级；
+       - mtime 超过 24h 或在未来 → 历史崩溃已出窗口（或时钟曾回拨），按 count=0 迁移，
+         迁移成功后删除旧 flag，避免每次启动重复迁移。 */
+    if (fs.existsSync(SOFT_FLAG)) {
+      const st = fs.statSync(SOFT_FLAG);
+      const mtimeMs = st && st.mtimeMs ? st.mtimeMs : 0;
+      const now = Date.now();
+      /* NTFS mtimeMs 带小数精度，可能比整数 Date.now() 略大零点几毫秒；允许 60s 时钟容差。 */
+      const ageMs = now - mtimeMs;
+      const fresh = mtimeMs > 0 && ageMs <= gpuHealth.WINDOW_MS && ageMs >= -60_000;
+      const legacyReason = gpuHealth.loadHealth(SOFT_FLAG).reason;
+      const migrated = {
+        count: fresh ? 1 : 0,
+        lastAt: fresh ? mtimeMs : 0,
+        reason: legacyReason ? ('legacy soft-gpu.flag: ' + legacyReason).slice(0, 200) : 'migrated from soft-gpu.flag',
+      };
+      try {
+        gpuHealth.saveHealth(GPU_HEALTH_FILE, migrated);
+        fs.rmSync(SOFT_FLAG, { force: true });
+      } catch (e) { /* 忽略 */ }
+      return migrated;
+    }
+  } catch (e) { /* 读取失败按无记录处理 */ }
+  return { count: 0, lastAt: 0, reason: '' };
+}
+
 const FORCE_SOFT = process.argv.includes('--soft-gpu') || process.env.JIZURA_SOFT_GPU === '1';
-const SOFT_GPU = SMOKE || REPRO || FORCE_SOFT || softGpuMarked();
+const RESET_GPU = process.argv.includes('--reset-gpu');
+let healthRecord = loadGpuHealthRecord();
+const nowAtBoot = Date.now();
+/* 注意：不在启动时清零 count=1 记录！24h 内的一次历史崩溃必须保留，
+   才能让窗口内第 2 次崩溃累加为 count=2 并触发降级。过期记录由 shouldUseSoftwareGpu
+   在判定时忽略，并在下一次 recordGpuCrash 时按超窗自动重置为 1。 */
+const SOFT_GPU = SMOKE || REPRO || FORCE_SOFT || !RESET_GPU && (gpuHealth ? gpuHealth.shouldUseSoftwareGpu(healthRecord, nowAtBoot, { forceSoft: false }) : false);
 
 if (SOFT_GPU) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-gpu');
   app.commandLine.appendSwitch('disable-gpu-compositing');
   app.commandLine.appendSwitch('disable-gpu-sandbox');
-  app.commandLine.appendSwitch('no-sandbox');
 }
 const STARTED_AT = Date.now();
 
 /* GPU 进程异常退出 → 自愈（见上方说明） */
 if (!SOFT_GPU) {
-  let handled = false;
   const onGpuGone = (details) => {
-    if (handled) return;
-    handled = true;
+    const now = Date.now();
     const why = details ? `type=${details.type} reason=${details.reason} exit=${details.exitCode}` : 'unknown';
-    markSoftGpu(why);
-    console.warn('[gpu] GPU 进程异常退出：' + why + ' → 已标记下次使用软件渲染');
-    if (Date.now() - STARTED_AT < 30000 && !SMOKE && !REPRO) {
+    const prevCount = Number(healthRecord && healthRecord.count) || 0;
+    const prevRecord = healthRecord;
+    const nextRecord = gpuHealth
+      ? gpuHealth.recordGpuCrash(healthRecord, now, why)
+      : { count: prevCount + 1, lastAt: now, reason: String(why).slice(0, 200) };
+    /* recordGpuCrash 对 1s 内重复派发返回同 lastAt 的幂等记录：不重复写盘也不重复走重启分支 */
+    if (nextRecord.lastAt === prevRecord.lastAt && nextRecord.count === prevRecord.count) return;
+    healthRecord = nextRecord;
+    if (gpuHealth) {
+      try { gpuHealth.saveHealth(GPU_HEALTH_FILE, healthRecord); } catch (e) { console.warn('[gpu] 健康记录写入失败：' + e.message); }
+    }
+    console.warn(`[gpu] GPU 进程异常退出：${why} → 24h 内第 ${healthRecord.count} 次（24h 内 >=2 次触发软渲染）`);
+
+    // 仅当本次刚使 24h 窗口判定从 false 跨到 true、发生在启动 30s 内且未经历过崩溃重启时才立即重启。
+    // 不在重启 args 中强塞 --soft-gpu：下次启动由 gpu-health.json 自然判定 SOFT_GPU。
+    const wasSoftByHealth = gpuHealth ? gpuHealth.shouldUseSoftwareGpu(prevRecord, now, { forceSoft: false }) : prevCount >= 2;
+    const isSoftByHealth = gpuHealth ? gpuHealth.shouldUseSoftwareGpu(healthRecord, now, { forceSoft: false }) : healthRecord.count >= 2;
+    const justReachedThreshold = !wasSoftByHealth && isSoftByHealth;
+    const withinStartup = now - STARTED_AT < 30000;
+    const alreadyRelaunched = process.argv.includes(GPU_RELAUNCH_FLAG);
+    if (justReachedThreshold && withinStartup && !alreadyRelaunched && !SMOKE && !REPRO) {
       try {
-        const args = process.argv.slice(1).filter((a) => a !== '--soft-gpu').concat('--soft-gpu');
+        const args = process.argv.slice(1)
+          .filter((a) => a !== '--soft-gpu' && a !== '--reset-gpu' && a !== GPU_RELAUNCH_FLAG)
+          .concat(GPU_RELAUNCH_FLAG);
         app.relaunch({ args });
-        console.warn('[gpu] 启动期崩溃 → 自动以软件渲染重启');
+        console.warn('[gpu] 启动期 24h 内第 2 次 GPU 崩溃 → 重启并按 gpu-health.json 启用软件渲染');
         app.exit(0);
       } catch (e) { console.warn('[gpu] 自动重启失败：' + e.message); }
     }
@@ -153,11 +220,6 @@ if (!SOFT_GPU) {
   });
   // 旧版事件名（不同 Electron 版本兼容）
   app.on('gpu-process-crashed', () => onGpuGone({ type: 'GPU', reason: 'crashed' }));
-}
-
-/* 冒烟/复现用独立 userData，避免与常规实例争抢 GPU/持久化缓存目录 */
-if (SMOKE || REPRO) {
-  try { app.setPath('userData', path.join(os.tmpdir(), 'jizura-smoke-' + process.pid)); } catch (e) { /* 忽略 */ }
 }
 
 let appProtocol;

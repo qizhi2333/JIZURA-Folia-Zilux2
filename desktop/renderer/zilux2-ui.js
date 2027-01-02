@@ -174,18 +174,100 @@
     anchor.parentNode.insertBefore(b, anchor.nextSibling);
   }
 
-  function boot() {
-    buildPanel(); addHeaderButton(); render();
-    var lastSig = '';
-    setInterval(function () {
-      var a = app(); if (!a || !a.state || !a.state.project) return;
-      var p = a.state.project;
-      var sig = [p.mode, p.zilux2Mode, p.zilux2Palette, p.zilux2Seed, JSON.stringify(p.zilux2Params || {})].join('|');
-      if (sig !== lastSig) { lastSig = sig; render(); }
-    }, 350);
-    window.__JZ_ZILUX2_PROBE = { panel: !!$('zilux2Panel'), randomBtn: !!$('btnZilux2Random'), modeCount: window.J && J().ZILUX2 ? J().ZILUX2.ORDER.length : 0 };
+  var booted = false, subscribed = false, panelListenersBound = false, lastSig = '';
+  var retryTimer = 0;
+
+  /* 所在 tabpane 隐藏时跳过重绘（首次 boot 的 render() 仍会执行以保证初始内容就绪） */
+  function panelVisible() {
+    var el = $('zilux2Panel');
+    if (!el) return false;
+    var pane = el.closest ? el.closest('.tabpane') : null;
+    if (pane && pane.hidden) return false;
+    return !el.hidden;
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(boot, 150); });
-  else setTimeout(boot, 150);
-  window.addEventListener('jizura:host-ready', function () { setTimeout(function () { buildPanel(); addHeaderButton(); render(); }, 80); });
+
+  var tick = function () {
+    var a = app(); if (!a || !a.state || !a.state.project || !$('zilux2Panel') || !panelVisible()) return;
+    var p = a.state.project;
+    var sig = [p.mode, p.zilux2Mode, p.zilux2Palette, p.zilux2Seed, JSON.stringify(p.zilux2Params || {})].join('|');
+    if (sig !== lastSig) { lastSig = sig; render(); }
+  };
+  /* 订阅控制器变更 + 面板交互事件（rAF 合并 + 签名幂等），替代常驻 setInterval */
+  var rafPending = false;
+  var scheduleTick = function () {
+    if (rafPending) return;
+    rafPending = true;
+    var run = function () { rafPending = false; tick(); };
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  };
+
+  function boot() {
+    try { buildPanel(); addHeaderButton(); } catch (e) { console.warn('[zilux2-ui] buildPanel：', e && e.message); }
+    try {
+      if (!booted) render();
+      lastSig = '';
+    } catch (e) { console.warn('[zilux2-ui] 首次渲染跳过非致命异常：', e && e.message); }
+    var ensureSubscribed = function (attempt) {
+      if (subscribed) return;
+      var a = app();
+      if (a && typeof a.subscribe === 'function') {
+        subscribed = true;
+        a.subscribe(scheduleTick);
+        scheduleTick();
+        return;
+      }
+      if (attempt < 50) setTimeout(function () { ensureSubscribed(attempt + 1); }, 200);
+    };
+    ensureSubscribed(0);
+
+    if (!panelListenersBound) {
+      var panel = $('zilux2Panel');
+      if (panel) {
+        panelListenersBound = true;
+        ['input', 'change', 'click'].forEach(function (type) { panel.addEventListener(type, scheduleTick); });
+      }
+    }
+    tick();
+    window.__JZ_ZILUX2_PROBE = { panel: !!$('zilux2Panel'), randomBtn: !!$('btnZilux2Random'), modeCount: window.J && J().ZILUX2 ? J().ZILUX2.ORDER.length : 0 };
+    if (!window.__jzZilux2TabListener) {
+      window.__jzZilux2TabListener = true;
+      document.addEventListener('click', function (e) {
+        var t = e.target;
+        if (t && t.closest && t.closest('.tabs button')) { lastSig = ''; scheduleTick(); }
+      });
+    }
+    booted = true;
+  }
+
+  function bootOrRetry(attempt) {
+    retryTimer = 0;
+    if (!booted) boot();
+    else {
+      buildPanel();
+      addHeaderButton();
+      if (!subscribed) {
+        var a = app();
+        if (a && typeof a.subscribe === 'function') { subscribed = true; a.subscribe(scheduleTick); }
+      }
+      lastSig = '';
+      tick();
+    }
+    if (!$('zilux2Panel') || !$('btnZilux2Random') || !subscribed) {
+      if ((attempt || 0) < 50 && !retryTimer) {
+        retryTimer = setTimeout(function () { bootOrRetry((attempt || 0) + 1); }, 200);
+      }
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () {
+      if (!retryTimer) retryTimer = setTimeout(function () { bootOrRetry(0); }, 150);
+    }, { once: true });
+  } else {
+    retryTimer = setTimeout(function () { bootOrRetry(0); }, 150);
+  }
+  window.addEventListener('jizura:host-ready', function () {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = 0; }
+    retryTimer = setTimeout(function () { bootOrRetry(0); }, 80);
+  }, { once: true });
 })();
