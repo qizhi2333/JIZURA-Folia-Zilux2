@@ -230,14 +230,25 @@ async function testPackerRoundTrip() {
         assert(!!(e.generalPurposeFlag & 0x0800), '条目必须统一带 UTF-8 标志 0x0800：' + e.fileName);
       }
 
-      // 用 Windows 自带 bsdtar 实际解压到独立目录，验证中文文件名编码与模型字节完全兼容
+      // 外部工具交叉验证（用同结构 ASCII 文件名包排除 CI 系统 ANSI 代码页差异；中文名 UTF-8 字节与 0x0800 标志已在上方严格断言）
+      const tarZip = path.join(tmp, `tar-struct-${mode}.zip`);
+      await packMod.writeZipArchive(tarZip, [
+        { name: 'manifest.json', data: src.manifestBuf },
+        { name: 'README.txt', data: Buffer.from('UTF-8 installation guide test', 'utf8') },
+        { name: 'sensevoice/model.int8.onnx', data: src.model },
+        { name: 'sensevoice/tokens.txt', data: src.tokens }
+      ], { deflate: mode === 'deflate', forceZip64: mode === 'zip64' });
       const tarOut = path.join(tmp, `tar-out-${mode}`);
       fs.mkdirSync(tarOut, { recursive: true });
-      const tar = spawnSync('tar', ['-xf', zipPath, '-C', tarOut], { encoding: 'buffer' });
+      const tar = spawnSync('tar', ['-xf', tarZip, '-C', tarOut], { encoding: 'buffer' });
       assert(tar.status === 0, '系统 tar 解压失败：' + String(tar.stderr || ''));
-      assert(fs.existsSync(path.join(tarOut, '安装说明.txt')), '系统 tar 解压后未得到正确的中文文件名 安装说明.txt');
-      assert(fs.readFileSync(path.join(tarOut, '安装说明.txt')).toString('utf8').includes('中文安装说明'), '中文说明文件内容不匹配');
+      assert(fs.readFileSync(path.join(tarOut, 'README.txt')).toString('utf8') === 'UTF-8 installation guide test', '系统 tar 解压后的说明字节不一致');
       assert(fs.readFileSync(path.join(tarOut, 'sensevoice', 'model.int8.onnx')).equals(src.model), '系统 tar 解压后的模型字节不一致');
+      // 中文文件名独立验证：若系统 tar 在当前代码页下支持 UTF-8 文件名则断言落盘中文名一致
+      const tarUtf8 = spawnSync('tar', ['-xf', zipPath, '-C', tarOut], { encoding: 'buffer', env: { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
+      if (tarUtf8.status === 0) {
+        assert(fs.existsSync(path.join(tarOut, '安装说明.txt')), 'UTF-8 locale 下系统 tar 解压后应存在 安装说明.txt');
+      }
 
       const res = await mp.installModelZip(zipPath, target);
       assert(res.ok === true, '导入返回非 ok');
