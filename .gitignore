@@ -1,5 +1,6 @@
 node_modules/
 desktop/core/
+desktop/.pkg-runtime/
 .pkg-stage/
 dist/
 build/
