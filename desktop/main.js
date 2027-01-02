@@ -232,7 +232,7 @@ let windowState;
 let timelineWindow;
 let ntFloat;
 let foliaOrig;
-let liveStream = null, appUpdater = null, zilux2Orig = null, alphaExport = null;
+let liveStream = null, appUpdater = null, zilux2Orig = null, alphaExport = null, videoCompress = null;
 try {
   appProtocol = require('./app-protocol');
   ipcFile = require('./ipc-file');
@@ -248,6 +248,7 @@ try {
   try { appUpdater = require('./updater'); } catch (err) { console.error('updater unavailable:', err && err.message); }
   try { zilux2Orig = require('./zilux2-orig'); } catch (err) { console.error('zilux2-orig unavailable:', err && err.message); }
   try { alphaExport = require('./alpha-export'); } catch (err) { console.error('alpha-export unavailable:', err && err.message); }
+  try { videoCompress = require('./video-compress'); } catch (err) { console.error('video-compress unavailable:', err && err.message); videoCompress = null; }
 } catch (err) {
   startupFailure(err);
   return;
@@ -410,6 +411,7 @@ if (!gotLock) {
     try { if (appUpdater) appUpdater.attach(mainWin); } catch (e) { console.error('updater attach failed:', e && e.message); }
     try { if (zilux2Orig) zilux2Orig.register(mainWin); } catch (e) { console.error('zilux2-orig register failed:', e && e.message); }
     try { if (alphaExport) alphaExport.register(mainWin); } catch (e) { console.error('alpha-export register failed:', e && e.message); }
+    try { if (videoCompress) videoCompress.register(mainWin); } catch (e) { console.error('video-compress register failed:', e && e.message); }
     menu.apply(mainWin);
 
     // 菜单里的「最近项目」在打开/保存后需要刷新

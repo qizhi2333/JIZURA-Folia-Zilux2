@@ -137,9 +137,10 @@ function build(win) {
         C('透明 PNG（ZIP）', 'export-pnga'),
         C('透明 PNG 前景／后景（ZIP）', 'export-pngl'),
         C('导出 LRC', 'export-lrc'),
+        C('🗜 压缩已有视频…', 'vcompress-file'),
         { type: 'separator' },
         C('📡 流数据上屏…', 'live-stream'),
-        C('📦 音频识别模型位置与安装', 'asr-models'),
+        C('📦 导入语音模型包 / 模型目录…', 'asr-models'),
         C('检查更新…', 'open-updater')
       ]
     },
