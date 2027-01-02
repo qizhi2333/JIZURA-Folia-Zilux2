@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 提交格式与分支规范
+    url: https://github.com/qizhi2333/JIZURA-Folia-Zilux2/blob/main/CONTRIBUTING.md
+    about: 提交 PR 前请阅读分支命名、Commit 与 PR 正文格式要求。

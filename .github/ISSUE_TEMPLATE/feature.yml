@@ -1,0 +1,28 @@
+name: "功能 / 优化提案"
+description: "提出一个新功能、功能增强或性能优化"
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 范围
+      options:
+        - Windows 桌面端
+        - Android 手机端
+        - Android 平板端
+        - 跨端共享 / 引擎
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 要解决的问题与目标
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准与测试方式
+      description: "写清楚什么现象或通过什么测试命令算完成"
+    validations:
+      required: true
