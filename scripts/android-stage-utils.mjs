@@ -1,0 +1,74 @@
+/**
+ * scripts/android-stage-utils.mjs
+ * Pure helpers for Android builds that must run from an ASCII-only staging directory.
+ */
+import { existsSync, mkdirSync, cpSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+export function isAsciiPath(p) {
+  return /^[\x20-\x7e]+$/.test(String(p || ''));
+}
+
+export function isSdkUsable(dir) {
+  if (!dir || !existsSync(dir)) return false;
+  return existsSync(join(dir, 'platforms', 'android-34', 'android.jar'))
+    && existsSync(join(dir, 'build-tools', '34.0.0'))
+    && existsSync(join(dir, 'build-tools', '34.0.0', 'd8.bat'));
+}
+
+export function resolveSdkDir(env, extraCandidates = []) {
+  const candidates = [
+    env.JIZURA_ANDROID_HOME,
+    env.ANDROID_HOME,
+    env.ANDROID_SDK_ROOT,
+    ...extraCandidates,
+    'C:/rea-env/android-sdk',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (isSdkUsable(c)) return resolve(c);
+  }
+  return null;
+}
+
+export function formatGradleLocalProperty(propName, value) {
+  const esc = String(value).replace(/\\/g, '\\\\').replace(/:/g, '\\:');
+  return `${propName}=${esc}\n`;
+}
+
+export function resolveAsciiStageRoot(env, tmpdir) {
+  const candidates = [
+    env.JIZURA_ANDROID_STAGE_DIR,
+    join(tmpdir, 'jz-android-stage'),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    const abs = resolve(c);
+    if (isAsciiPath(abs) && !/[ ]/.test(abs)) return abs;
+  }
+  throw new Error('System temp path contains non-ASCII characters; set JIZURA_ANDROID_STAGE_DIR to an ASCII-only directory');
+}
+
+export function prepareAsciiStageProject({ androidDir, repoNodeModules, stageRoot, sdkDir }) {
+  const mobDir = join(stageRoot, 'mobile');
+  const targetAndroid = join(mobDir, 'android');
+  mkdirSync(mobDir, { recursive: true });
+  const baseResolved = resolve(androidDir);
+  cpSync(androidDir, targetAndroid, {
+    recursive: true,
+    force: true,
+    filter: (s) => {
+      const rel = resolve(s).slice(baseResolved.length).replace(/^[/\\]+/, '');
+      if (!rel) return true;
+      const top = rel.split(/[/\\]/)[0];
+      return top !== 'build' && top !== '.gradle' && top !== '.cxx';
+    },
+  });
+  const nmLink = join(stageRoot, 'node_modules');
+  if (!existsSync(nmLink) && repoNodeModules && existsSync(repoNodeModules)) {
+    symlinkSync(resolve(repoNodeModules), nmLink, 'junction');
+  }
+  writeFileSync(join(targetAndroid, 'local.properties'), formatGradleLocalProperty('sdk.dir', sdkDir), 'utf8');
+  if (!existsSync(join(targetAndroid, 'app', 'build.gradle'))) {
+    throw new Error('Staged Android project is missing app/build.gradle');
+  }
+  return targetAndroid;
+}
