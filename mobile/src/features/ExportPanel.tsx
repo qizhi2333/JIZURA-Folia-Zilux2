@@ -10,7 +10,7 @@
  *   - 1440p / 4K 全暴露但强制流式写盘 + 橙色提示（不裁剪分辨率）
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApp, getEngine } from '../engine/engineStore';
 import { useEngineSelector } from '../engine/useEngine';
 import { useI18n } from '../i18n';
@@ -74,14 +74,8 @@ export function ExportPanel({ onOpenSheet }: ExportPanelProps) {
   const [lastError, setLastError] = useState<{ msg: string; path: string | null; raw?: ExportRawError; mime?: string | null; res?: number; fps?: number } | null>(null);
   const [copied, setCopied] = useState(false);
   /* ★ 保存位置偏好（仅原生）：相册（默认）/ 每次询问。持久化于 localStorage。 */
-  const [nativeEnv, setNativeEnv] = useState<boolean>(() => isCapacitor());
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      const v = isCapacitor();
-      setNativeEnv((prev) => (prev === v ? prev : v));
-    }, 250);
-    return () => window.clearInterval(id);
-  }, []);
+  /* 运行平台在进程生命周期内不会变化，初始化时探测一次即可，无需定时轮询。 */
+  const nativeEnv = useMemo<boolean>(() => isCapacitor(), []);
   const [savePlacePref, setSavePlacePrefState] = useState<SavePlacePref>(() => getSavePlacePref());
   /* ★ 结果抽屉里二次保存（相册 / 另存）的真实结果 —— 覆盖 outcome.place 的初始值。 */
   const [saveResult, setSaveResult] = useState<{ place: SavePlace; displayPath?: string; error?: string } | null>(null);

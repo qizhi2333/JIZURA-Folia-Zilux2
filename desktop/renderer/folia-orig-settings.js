@@ -596,19 +596,67 @@
     btnReset.addEventListener('click', function () { reset(); });
 
     /* ---------- 挂载：嵌进右侧 Folia 面板（#foliaPanel .folia-body）底部 ---------- */
-    var mountTimer = 0;
+    var mountObserver = null;
+    var mountTimeout = 0;
+    var mountRetryTimer = 0;
+    function stopMountWatch() {
+      if (mountTimeout) { global.clearTimeout(mountTimeout); mountTimeout = 0; }
+      if (mountRetryTimer) { global.clearTimeout(mountRetryTimer); mountRetryTimer = 0; }
+      if (mountObserver) { mountObserver.disconnect(); mountObserver = null; }
+    }
     function tryMount() {
       var host = doc.querySelector('#foliaPanel .folia-body');
       if (!host) return false;
       if (panel.parentNode !== host) host.appendChild(panel);
       /* 跟随 Folia 面板的显示/隐藏：宿主隐藏时不需要做别的（.folia-body[hidden] 自带 display:none） */
+      stopMountWatch();
       return true;
     }
-    if (!tryMount()) {
-      mountTimer = global.setInterval(function () {
-        if (tryMount()) { global.clearInterval(mountTimer); mountTimer = 0; refresh(); }
-      }, 250);
+    /* 窗口销毁 / 页面卸载时彻底停止观察与超时定时器，避免闭包继续持有 DOM 与监听器。 */
+    var mountWatchDisposed = false;
+    function disposeMountWatch() {
+      mountWatchDisposed = true;
+      stopMountWatch();
     }
+    global.addEventListener('pagehide', function (ev) {
+      /* 进入 bfcache（persisted=true）时只暂停观察，恢复（pageshow）后若仍未挂载再继续观察 */
+      if (ev && ev.persisted) {
+        stopMountWatch();
+        return;
+      }
+      disposeMountWatch();
+    });
+    global.addEventListener('pageshow', function (ev) {
+      if (!ev || !ev.persisted || mountWatchDisposed) return;
+      if (tryMount()) { refresh(); return; }
+      startMountWatch();
+    });
+    global.addEventListener('unload', disposeMountWatch, { once: true });
+
+    function startMountWatch() {
+      if (mountWatchDisposed) return;
+      stopMountWatch();
+      mountTimeout = global.setTimeout(function () {
+        if (!mountWatchDisposed) tryMount();
+        stopMountWatch();
+      }, 15000);
+      if (typeof global.MutationObserver === 'function' && doc.body) {
+        mountObserver = new global.MutationObserver(function () {
+          if (!mountWatchDisposed && tryMount()) refresh();
+        });
+        mountObserver.observe(doc.body, { childList: true, subtree: true });
+      } else {
+        /* 极老 WebView 无 MutationObserver 时的有界 setTimeout 链（最多 15s，挂载成功即停） */
+        var left = 30;
+        var retryStep = function () {
+          mountRetryTimer = 0;
+          if (mountWatchDisposed || !left-- || tryMount()) return;
+          mountRetryTimer = global.setTimeout(retryStep, 500);
+        };
+        mountRetryTimer = global.setTimeout(retryStep, 500);
+      }
+    }
+    if (!tryMount()) startMountWatch();
 
     ui = {
       refresh: refresh,

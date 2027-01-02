@@ -273,10 +273,81 @@ function addHeaderButton() {
   top.parentNode.insertBefore(b, top.nextSibling);
 }
 
+let booted = false;
+let subscribed = false;
+let panelListenersBound = false;
+let lastSig = '';
+
+/* 仅当面板所在 tabpane 当前可见时才做完整 render（避免在「导出/特效」页后台重绘参数/缩略图）。
+   boot 首次渲染无条件执行一次以保证打开即有内容；之后隐藏时不重绘，切回可见时通过 tab 点击事件补一次。 */
+function panelVisible() {
+  const el = $('foliaPanel');
+  if (!el) return false;
+  const pane = el.closest ? el.closest('.tabpane') : null;
+  if (pane && pane.hidden) return false;
+  return !el.hidden;
+}
+
+/* 状态刷新：JIZURA_APP.subscribe + 面板 input/change/click 事件（rAF 合并），
+   配合签名比对保证轻量幂等，不再使用常驻 setInterval 轮询。 */
+const tick = () => {
+  const a = app();
+  if (!a || !a.state || !a.state.project || !$('foliaPanel') || !panelVisible()) return;
+  const p = a.state.project;
+  const sig = [p.mode, p.foliaMode, p.foliaPalette, p.foliaSeed, JSON.stringify(p.foliaParams || {})].join('|');
+  if (sig !== lastSig) { lastSig = sig; render(); }
+};
+let rafPending = false;
+const scheduleTick = () => {
+  if (rafPending) return;
+  rafPending = true;
+  const run = () => { rafPending = false; tick(); };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 0);
+};
+
+let retryTimer = 0;
+
 function boot() {
   buildPanel();
   addHeaderButton();
-  render();
+  try {
+    if (!booted) render();
+    lastSig = '';
+    tick();
+  } catch (e) {
+    console.warn('[folia-ui] 首次渲染跳过非致命异常：', e && e.message);
+  }
+
+  /* 订阅控制器状态变更；若控制器尚未挂载到 window 则用一次性 setTimeout 有界重试。 */
+  const ensureSubscribed = (attempt) => {
+    if (subscribed) return;
+    const a = app();
+    if (a && typeof a.subscribe === 'function') {
+      subscribed = true;
+      a.subscribe(scheduleTick);
+      scheduleTick();
+      return;
+    }
+    if (attempt < 50) setTimeout(() => ensureSubscribed(attempt + 1), 200);
+  };
+  ensureSubscribed(0);
+
+  if (!panelListenersBound) {
+    const panel = $('foliaPanel');
+    if (panel) {
+      panelListenersBound = true;
+      for (const type of ['input', 'change', 'click']) panel.addEventListener(type, scheduleTick);
+    }
+  }
+  if (!window.__jzFoliaTabListener) {
+    window.__jzFoliaTabListener = true;
+    document.addEventListener('click', (e) => {
+      const t = e.target;
+      if (t && t.closest && t.closest('.tabs button')) { lastSig = ''; scheduleTick(); }
+    });
+  }
+
   /* 冒烟/自动化探针：把面板与模式注册情况挂到 window，供外部验证 */
   try {
     const j = J();
@@ -289,26 +360,41 @@ function boot() {
       runtimeLoaded: !!(j && j.FOLIA && j.FOLIA.MODES && Object.keys(j.FOLIA.MODES).length),
     };
   } catch (e) { window.__JZ_FOLIA_PROBE = { error: String(e) }; }
-  /* 不依赖 subscribe：legacy-ui 的 syncUI 在每次 replan / onProject 后都会跑，
-     这里用「轻量轮询 + 交互后重绘」两条路保证面板状态新鲜（只在面板可见时跑）。 */
-  let lastSig = '';
-  const tick = () => {
-    const a = app();
-    if (!a || !a.state || !a.state.project) return;
-    const p = a.state.project;
-    const sig = [p.mode, p.foliaMode, p.foliaPalette, p.foliaSeed, JSON.stringify(p.foliaParams || {})].join('|');
-    if (sig !== lastSig) { lastSig = sig; render(); }
-  };
-  tick();
-  setInterval(tick, 400);
-  /* 头部「Folia 随机」在原生随机按钮旁，也要在切回原生时保持可用 */
-  const topBtn = $('btnFoliaRandom');
-  if (topBtn) topBtn.addEventListener('click', () => app()?.actions.foliaRandom?.());
+  booted = true;
 }
 
-window.addEventListener('jizura:host-ready', () => setTimeout(boot, 60), { once: true });
+function bootOrRetry(attempt) {
+  retryTimer = 0;
+  if (!booted) boot();
+  else {
+    buildPanel();
+    addHeaderButton();
+    if (!subscribed) {
+      const a = app();
+      if (a && typeof a.subscribe === 'function') {
+        subscribed = true;
+        a.subscribe(scheduleTick);
+      }
+    }
+    lastSig = '';
+    tick();
+  }
+  /* 面板 DOM、顶栏按钮或订阅尚未就绪时补挂（一次性 setTimeout，不常驻轮询） */
+  if (!$('foliaPanel') || !$('btnFoliaRandom') || !subscribed) {
+    if ((attempt || 0) < 50 && !retryTimer) {
+      retryTimer = setTimeout(() => bootOrRetry((attempt || 0) + 1), 200);
+    }
+  }
+}
+
+window.addEventListener('jizura:host-ready', () => {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = 0; }
+  setTimeout(() => bootOrRetry(0), 60);
+}, { once: true });
 /* 兜底：宿主事件若早于本文件，直接尝试一次 */
-if (window.JIZURA_APP && window.JIZURA_APP.state && window.JIZURA_APP.state.project) setTimeout(boot, 120);
+if (window.JIZURA_APP && window.JIZURA_APP.state && window.JIZURA_APP.state.project) {
+  setTimeout(() => { if (!retryTimer) bootOrRetry(0); }, 120);
+}
 
 })();
 

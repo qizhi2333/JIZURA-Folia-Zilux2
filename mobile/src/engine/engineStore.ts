@@ -20,12 +20,14 @@
  *   `Set`，而 `Set` 无 `length`，slice 恒返回 `[]` —— 导致 `JIZURA_APP.subscribe()`
  *   注册的回调**永不触发**（契约 §2 承诺「变更按微任务合并广播」被破坏）。
  *   ★ 该缺陷已由 T01 侧修复（`Array.from(subs)`，见 core/app.js flushSubs）。
- *   本 store 的**三重兜底**仍保留作纵深防御（core 再回归也不失联）：
- *     ① 仍调用 `app.subscribe()`（core 修复后真正生效）；
- *     ② 控制器每次 emit 都会让 `snapshot()` 返回**新对象** ⇒ 用引用比较检测变更；
- *     ③ 每个 view 钩子信号后微任务里 poke 一次 + 低频（250ms）安全轮询，
- *        覆盖「无对应 view 钩子」的状态变化（如 loop / exporting）。
- *   这些兜底对 core/ 零侵入，与 core 的修复不冲突。
+ *   因此本 store 不再需要常驻轮询，只靠两条事件驱动路径：
+ *     ① `app.subscribe(checkForChanges)`：`core/app.js` 的 `emit()` 会清空 `snapCache`
+ *        并调度 `flushSubs()`（`Array.from(subs)`）广播；`setLoop` / `cycleLoop` /
+ *        `beginExport` / `endExport`（覆盖 `loop` / `exporting` 变化）以及所有 replan /
+ *        项目编辑路径都会调用 `emit()`，因此 `app.subscribe` 直接覆盖全部快照变更。
+ *     ② view 钩子信号后的微任务 `poke()`：作为即时补充，与订阅回调一样走引用比较去重。
+ *   `stopWatching()` 会调用 `app.subscribe` 返回的取消函数，确保最后一个 React 订阅者
+ *   离开时解除核心监听、不残留监听器。
  */
 
 import type {
@@ -105,14 +107,14 @@ export function queries(): JizuraApp['queries'] | null {
 }
 
 /* ---------------------------------------------------------------------------
- * 变更通知（自持监听表 + 三重兜底，见文件头说明）
+ * 变更通知（自持监听表 + app.subscribe 事件驱动，见文件头说明）
  * ------------------------------------------------------------------------- */
 
 const listeners = new Set<() => void>();
 let lastSnapshot: AppSnapshot = EMPTY_SNAPSHOT;
 let watching = false;
 let pokeScheduled = false;
-let safetyTimer: ReturnType<typeof setInterval> | null = null;
+let unsubscribeCore: (() => void) | null = null;
 
 function notify(): void {
   for (const listener of Array.from(listeners)) {
@@ -147,29 +149,35 @@ function poke(): void {
 }
 
 function startWatching(): void {
-  if (watching) return;
+  /* 幂等保护：watching 或 unsubscribeCore 非空时重复调用不得重复注册 app.subscribe，
+     否则第一个取消函数被覆盖会导致旧订阅泄漏。 */
+  if (watching || unsubscribeCore !== null) return;
   watching = true;
   lastSnapshot = getSnapshot();
   const app = getApp();
   if (app) {
-    // ① 控制器订阅（core 修复 flushSubs 后即自动生效；当前为无害的 no-op）
+    // 订阅控制器 emit 广播：core/app.js 的 setLoop / cycleLoop / beginExport / endExport
+    // 及所有状态变更均调用 emit()，flushSubs 用 Array.from(subs) 触发本回调。
     try {
-      app.subscribe(checkForChanges);
+      const unsub = app.subscribe(checkForChanges);
+      unsubscribeCore = typeof unsub === 'function' ? unsub : null;
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.warn('[engine-store] app.subscribe 失败（已由兜底覆盖）', err);
+      console.warn('[engine-store] app.subscribe 失败（已由 view 钩子 poke 覆盖）', err);
+      unsubscribeCore = null;
     }
-  }
-  // ③ 低频安全轮询：覆盖无 view 钩子的状态变化（loop / exporting 等）
-  if (typeof setInterval === 'function') {
-    safetyTimer = setInterval(checkForChanges, 250);
   }
 }
 
 function stopWatching(): void {
-  if (safetyTimer !== null) {
-    clearInterval(safetyTimer);
-    safetyTimer = null;
+  if (unsubscribeCore !== null) {
+    try {
+      unsubscribeCore();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[engine-store] 取消 app.subscribe 失败', err);
+    }
+    unsubscribeCore = null;
   }
   watching = false;
 }
@@ -181,7 +189,10 @@ function stopWatching(): void {
 export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   startWatching();
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     listeners.delete(listener);
     if (listeners.size === 0) stopWatching();
   };
@@ -298,7 +309,7 @@ export function createViewHooks(): ViewHooks {
     onEditStack: () => void;
   };
   const hooks: ExtendedHooks = {
-    /* 状态类：除 snapshot 轮询外，再 poke 一次以尽快反映变更 */
+    /* 状态类：在 app.subscribe 之外额外 poke 一次微任务检查，尽快反映变更 */
     onPlan: () => poke(),
     onTime: (t) => {
       emitEvent('time', { t });

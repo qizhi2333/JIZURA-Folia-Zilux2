@@ -14,6 +14,32 @@ const fs = require('node:fs');
 const { Menu, app, shell } = require('electron');
 const recent = require('./recent');
 
+/** 清除 GPU 崩溃降级记录并重启恢复硬件加速（冒烟 / 复现自动化模式下不重启进程）。 */
+function resetGpuAcceleration(win) {
+  try {
+    const path = require('node:path');
+    const dir = app.getPath('userData');
+    for (const name of ['gpu-health.json', 'gpu-health.json.tmp', 'soft-gpu.flag']) {
+      try { fs.rmSync(path.join(dir, name), { force: true }); } catch (e) { /* 忽略单个删除失败 */ }
+    }
+    if (process.argv.includes('--smoke-export') || process.argv.includes('--repro') || process.env.JIZURA_NO_GPU_RELAUNCH === '1') {
+      send(win, 'toast', '已清除显卡降级记录（当前为测试模式，未自动重启）');
+      if (process.env.JIZURA_SOFT_GPU === '1') {
+        console.warn('[gpu] 注意：环境变量 JIZURA_SOFT_GPU=1 仍会强制软件渲染，如需恢复硬件加速请同时清除该环境变量。');
+      }
+      return;
+    }
+    const args = process.argv.slice(1).filter((a) => a !== '--soft-gpu' && a !== '--reset-gpu' && a !== '--gpu-crash-relaunch');
+    app.relaunch({ args });
+    app.exit(0);
+    if (process.env.JIZURA_SOFT_GPU === '1') {
+      console.warn('[gpu] 注意：环境变量 JIZURA_SOFT_GPU=1 仍会强制软件渲染，如需恢复硬件加速请同时清除该环境变量。');
+    }
+  } catch (e) {
+    send(win, 'toast', '重置显卡设置失败：' + ((e && e.message) || String(e)));
+  }
+}
+
 /** 向前端发一条命令。 */
 function send(win, name, arg) {
   const w = win || require('electron').BrowserWindow.getFocusedWindow();
@@ -132,6 +158,10 @@ function build(win) {
         C('使用说明', 'terms'),
         C('使用导览', 'tour'),
         C('检查更新…', 'open-updater'),
+        {
+          label: '🎛 重置显卡加速设置（恢复硬件加速）',
+          click: () => resetGpuAcceleration(win)
+        },
         { type: 'separator' },
         {
           label: '关于 JIZURA',
