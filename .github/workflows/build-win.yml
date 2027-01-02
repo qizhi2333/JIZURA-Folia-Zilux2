@@ -28,10 +28,15 @@ jobs:
       - name: Install dependencies
         run: npm install --ignore-scripts
 
+      - name: Build core assets
+        run: npm run build:core
+
       - name: Unit selfchecks
         run: |
+          node tools/verify-parity.mjs
           node tools/nt-core-test.mjs
           node tools/nt-bridge-test.mjs
+          npm run test:unit
 
       - name: Prepare ASR runtime dir (ffmpeg only on CI)
         shell: pwsh

@@ -1,5 +1,6 @@
 node_modules/
 desktop/core/
+.pkg-stage/
 dist/
 build/
 out/
@@ -40,3 +41,14 @@ upstream-work/
 
 # Large mobile bundled model (exceeds GitHub 100MB limit)
 mobile/android/app/src/main/assets/asr/
+
+# Generated core build outputs and bytecode caches
+__pycache__/
+*.pyc
+tools/.t04-out/
+mobile/public/core/
+mobile/public/folia-orig/
+core/engine.js
+core/engine.js.pre-v013
+desktop/renderer/legacy-ui.raw.js
+desktop/renderer/legacy-ui.js

@@ -13,15 +13,25 @@
  *   node scripts/run-electron.mjs -- --file-protocol # file:// 兜底路径
  *   node scripts/run-electron.mjs -- --smoke-export --smoke-out=tools/.smoke-out
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { buildCore } from '../tools/build-core.mjs';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, '..');
+// ROOT defaults to this checkout/worktree; optional JIZURA_ROOT env var overrides it.
+const ROOT = process.env.JIZURA_ROOT ? resolve(process.env.JIZURA_ROOT) : resolve(__dirname, '..');
 const DESKTOP = resolve(ROOT, 'desktop');
+
+// Ensure deterministic core assets exist before launching the desktop shell.
+try {
+  buildCore({ write: true, quiet: true });
+} catch (e) {
+  console.error('✗ build-core 失败：' + (e && e.message ? e.message : e));
+  process.exit(1);
+}
 
 /* 解析 electron 可执行文件路径（npm 装的是“路径导出”包） */
 const require = createRequire(import.meta.url);
@@ -83,3 +93,15 @@ child.on('exit', (code, signal) => {
   process.exit(code == null ? 0 : code);
 });
 child.on('error', (err) => { console.error('✗ 启动 electron 失败：' + err.message); process.exit(1); });
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    try {
+      if (process.platform === 'win32' && child.pid) {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      } else if (child.exitCode === null) {
+        child.kill(sig);
+      }
+    } catch { /* already exited */ }
+  });
+}

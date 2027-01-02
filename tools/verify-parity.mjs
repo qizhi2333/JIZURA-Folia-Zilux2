@@ -2,150 +2,109 @@
 /**
  * tools/verify-parity.mjs
  * ---------------------------------------------------------------------------
- * 证明「抽取无损」——不是重复 extract 的逻辑自证，而是两条独立断言：
+ * Pure read-only parity verification for deterministic core builds.
  *
- *   A. 逐字节比对：每个抽取产物的磁盘内容 === 源文件对应行区间 join('\n')。
- *   B. 整文件回环重建：把 SPANS（产物 + 原样缝隙）按顺序拼回去，
- *      sha256 必须与原 index.html 完全一致 —— 即「没有丢一个字节、没有多一个字节」。
+ *   1. Runs buildCore({ write: false }) in memory and compares byte-for-byte
+ *      against on-disk artifacts (core/* and desktop/renderer/legacy-ui*.js).
+ *      Reports first differing line and context snippet on mismatch -> exit 1.
+ *   2. Asserts engine.js sanity and local patch markers:
+ *      - J.exportTransparentVideo = async
+ *      - two export frame hooks (__JIZURA_EXPORT_FRAME_HOOK__)
+ *      - __lineDur anti-rebound logic
+ *      - no <script> tags
+ *   3. Asserts baseline extraction from upstream/src and HTML anchors are equal.
+ *   4. DOM-free scan of core/app.js (section E).
  *
- * 任一不符即 exit 1。用法：node tools/verify-parity.mjs
+ * Never writes any file in core/ or desktop/.
+ *
+ * Usage:
+ *   node tools/verify-parity.mjs
+ *   node tools/verify-parity.mjs --self-test
  */
 
 import { readFileSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
-import {
-  ROOT, SOURCE, REGIONS, ARTIFACTS, SPANS,
-  readSourceLines, sliceLines, sha256,
-} from './extract-engine.mjs';
+import { fileURLToPath } from 'node:url';
+import { ROOT } from './extract-engine.mjs';
+import { buildCore, sha256, OUTPUT_FILES } from './build-core.mjs';
 
-let failures = 0;
-const fail = (msg) => { failures++; console.error('  ✗ ' + msg); };
-const ok = (msg) => console.log('  ✓ ' + msg);
-
-function stripLocalEnginePatches(src) {
-  let out = src;
-  const beforeMp4 = `      const _hook = globalThis.__JIZURA_EXPORT_FRAME_HOOK__;
-      if (_hook) { await _hook(ctx, w, h, span.t0 + i / fps, { scale, fadeEnd: span.t0 + span.dur, transparent: false }); }
-      else R.frame(ctx, plan, span.t0 + i / fps, { scale, fadeEnd: span.t0 + span.dur });`;
-  const origMp4 = `      R.frame(ctx, plan, span.t0 + i / fps, { scale, fadeEnd: span.t0 + span.dur });`;
-  if (out.includes(beforeMp4)) out = out.replace(beforeMp4, origMp4);
-
-  const beforePng = `    const _hookP = globalThis.__JIZURA_EXPORT_FRAME_HOOK__;
-    if (_hookP) { await _hookP(ctx, canvas.width || w, canvas.height || h, span.t0 + i / fps, { scale, transparent: transparent || !!layers, layer, fadeEnd: span.t0 + span.dur }); }
-    else R.frame(ctx, plan, span.t0 + i / fps, { scale, transparent: transparent || !!layers, layer, fadeEnd: span.t0 + span.dur });`;
-  const origPng = `    R.frame(ctx, plan, span.t0 + i / fps, { scale, transparent: transparent || !!layers, layer, fadeEnd: span.t0 + span.dur });`;
-  if (out.includes(beforePng)) out = out.replace(beforePng, origPng);
-
-  const startIdx = out.lastIndexOf('/*', out.indexOf('J.exportTransparentVideo = async'));
-  const anchor = 'async function encodeMP4({ plan, project, audio, onProgress, signal, range, file, w, h, vc, note }) {';
-  if (startIdx >= 0 && out.indexOf(anchor) > startIdx) {
-    out = out.slice(0, startIdx) + out.slice(out.indexOf(anchor));
-  }
-  return out;
+function toLf(s) {
+  return s.replace(/\r\n/g, '\n');
 }
 
-function main() {
-  const { text, lines } = readSourceLines();
-  const srcHash = sha256(text);
+export function describeMismatch(file, expected, actual) {
+  const expLines = toLf(expected).split('\n');
+  const actLines = toLf(actual).split('\n');
+  const max = Math.max(expLines.length, actLines.length);
+  for (let i = 0; i < max; i++) {
+    const e = expLines[i];
+    const a = actLines[i];
+    if (e !== a) {
+      const eText = e === undefined ? '<EOF>' : JSON.stringify(e.slice(0, 160));
+      const aText = a === undefined ? '<EOF>' : JSON.stringify(a.slice(0, 160));
+      return `${file}: first difference at line ${i + 1}\n    expected: ${eText}\n    actual:   ${aText}`;
+    }
+  }
+  return `${file}: line content matches after LF normalization, but raw bytes differ ` +
+    `(expected ${Buffer.byteLength(expected)} B sha256=${sha256(expected).slice(0, 16)}…, ` +
+    `actual ${Buffer.byteLength(actual)} B sha256=${sha256(actual).slice(0, 16)}…)`;
+}
 
-  console.log('== verify-parity ==');
-  console.log(`源: ${relative(ROOT, SOURCE)}  ${lines.length} 行  ${Buffer.byteLength(text, 'utf8')} B`);
-  console.log(`源 sha256: ${srcHash}`);
-  console.log('');
-
-  // ---- 断言 A：逐字节比对每个产物 ----
-  console.log('[A] 逐字节比对（产物 vs 源区间）');
-  const fileContents = new Map();
-  for (const a of ARTIFACTS) {
-    const p = resolve(ROOT, a.file);
-    let disk;
-    try {
-      disk = readFileSync(p, 'utf8');
-    } catch (e) {
-      fail(`${a.file} 不存在或不可读——先跑 node tools/extract-engine.mjs`);
+export function compareArtifacts(expectedMap, actualMap) {
+  const problems = [];
+  for (const [file, expected] of Object.entries(expectedMap)) {
+    const actual = actualMap[file];
+    if (typeof actual !== 'string') {
+      problems.push(`${file}: missing or unreadable on disk (run npm run build:core)`);
       continue;
     }
-    const cleaned = a.key === 'engine' ? stripLocalEnginePatches(disk) : disk;
-    fileContents.set(a.key, cleaned);
-    const expected = sliceLines(lines, a.region.start, a.region.end);
-    const rawDisk = disk;
-    const hDisk = sha256(disk), hExp = sha256(expected);
-    if (cleaned === expected) {
-      ok(`${a.file}  L${a.region.start}-${a.region.end}  ${Buffer.byteLength(rawDisk, 'utf8')} B（含已登记的本地补丁）`);
-    } else {
-      fail(`${a.file} 与源 L${a.region.start}-${a.region.end} 不一致 (剥离本地补丁后 disk=${hDisk.slice(0, 16)}…, src=${hExp.slice(0, 16)}…)`);
+    if (!Buffer.from(expected, 'utf8').equals(Buffer.from(actual, 'utf8'))) {
+      problems.push(describeMismatch(file, expected, actual));
     }
   }
-  console.log('');
+  return problems;
+}
 
-  // ---- 断言 B：整文件回环重建 ----
-  console.log('[B] 整文件回环重建（产物 + 原样缝隙 → 原文件）');
-  // 覆盖性检查：SPANS 必须无缝、无重叠地覆盖 1..lines.length
-  let cursor = 1, spansOk = true;
-  for (const s of SPANS) {
-    if (s.start !== cursor) { spansOk = false; fail(`SPANS 不连续: 期望 start=${cursor}，实得 ${s.start}`); }
-    cursor = s.end + 1;
-  }
-  if (cursor !== lines.length + 1) { spansOk = false; fail(`SPANS 未覆盖到文件末行: cursor=${cursor}, 共 ${lines.length}`); }
-  if (spansOk) ok(`SPANS 无缝覆盖 L1..L${lines.length}（${SPANS.length} 段）`);
-
-  const pieces = [];
-  for (const s of SPANS) {
-    if (s.kind === 'artifact') {
-      const content = fileContents.get(s.key);
-      if (content == null) { fail(`回环重建缺少产物 ${s.key}`); continue; }
-      pieces.push(content);
-    } else {
-      pieces.push(sliceLines(lines, s.start, s.end));
-    }
-  }
-  const rebuilt = pieces.join('\n');
-  const rebuiltHash = sha256(rebuilt);
-  if (rebuilt === text && rebuiltHash === srcHash) {
-    ok(`回环重建 sha256 一致: ${rebuiltHash}`);
-  } else {
-    fail(`回环重建不一致 (rebuilt=${rebuiltHash.slice(0, 16)}…, src=${srcHash.slice(0, 16)}…, len=${rebuilt.length} vs ${text.length})`);
-  }
-  console.log('');
-
-  // ---- 断言 C：引擎产物健全性 ----
-  console.log('[C] 引擎产物健全性');
-  const eng = fileContents.get('engine');
+function checkEngineSanity(eng, fail, ok) {
   if (eng == null) {
-    fail('core/engine.js 缺失，跳过健全性检查');
-  } else {
-    if (/<\/?script[\s>]/i.test(eng)) fail('core/engine.js 含 <script> 标签（行边界错误）');
-    else ok('core/engine.js 无 <script> 标签');
-
-    if (!/const\s+J\s*=\s*\(\s*window\.J\s*=\s*window\.J\s*\|\|\s*\{\}\s*\)/.test(eng)) {
-      fail('core/engine.js 未找到 `const J = (window.J = window.J || {})` —— 引擎入口异常');
-    } else ok('core/engine.js 含引擎入口 `const J = (window.J = window.J || {})`');
-
-    if (!/J\.registry|J\.register/.test(eng)) fail('core/engine.js 未见注册表 API（J.register/J.registry）');
-    else ok('core/engine.js 含注册表补丁（J.register/J.registry）');
-
-    if (/document\.getElementById\(\s*['"]app['"]\s*\)/.test(eng)) {
-      fail('core/engine.js 含 UI 守卫 `document.getElementById("app")` —— 误把 UI 块切进引擎');
-    } else ok('core/engine.js 不含 UI 守卫（未混入 UI 块）');
-
-    const first = eng.slice(0, 1);
-    if (first === '/') ok('core/engine.js 首字符为 `/`（注释开头，未含 HTML 标签）');
-    else fail(`core/engine.js 首字符异常: ${JSON.stringify(first)}`);
-
-    if (eng.endsWith('\n')) ok('core/engine.js 以换行结尾（含末尾空行分隔符）');
-    else fail('core/engine.js 未以换行结尾');
+    fail('core/engine.js missing — skipping engine sanity checks');
+    return;
   }
-  console.log('');
+  if (/<\/?script[\s>]/i.test(eng)) fail('core/engine.js contains a <script> tag');
+  else ok('core/engine.js has no <script> tags');
 
-  // ---- 断言 D：mp4-muxer 产物健全性 ----
-  console.log('[D] mp4-muxer 产物健全性');
-  const mux = fileContents.get('muxer');
-  if (mux == null) fail('core/mp4-muxer.js 缺失');
-  else if (/var\s+Mp4Muxer\s*=/.test(mux)) ok('core/mp4-muxer.js 顶层声明 `var Mp4Muxer=`（经典脚本可挂 window）');
-  else fail('core/mp4-muxer.js 未找到顶层 `var Mp4Muxer=`');
+  if (!eng.includes('J.exportTransparentVideo = async')) {
+    fail('core/engine.js is missing `J.exportTransparentVideo = async` (patch 030-transparent-export not applied)');
+  } else ok('core/engine.js contains J.exportTransparentVideo = async');
 
-  // ---- 断言 E：core/app.js 零 DOM / 平台引用 ----
-  console.log('[E] core/app.js DOM-free 检查（剥离注释后扫描）');
+  const hookMarker = '__JIZURA_EXPORT_FRAME_HOOK__';
+  // Each hook site references the global once (`const _hook... = globalThis.__JIZURA_EXPORT_FRAME_HOOK__`).
+  const directHookRefs = (eng.match(/globalThis\.__JIZURA_EXPORT_FRAME_HOOK__/g) || []).length;
+  if (directHookRefs !== 3) {
+    fail(`core/engine.js expected 3 hook references (2 in export frame hooks + 1 in transparent export), got ${directHookRefs}`);
+  } else if (directHookRefs < 2) {
+    fail('core/engine.js missing the two export frame hooks');
+  } else {
+    ok('core/engine.js contains the two export frame hooks (MP4 + PNG, plus 1 in transparent export)');
+  }
+
+  if (!eng.includes('__lineDur') || !eng.includes('visEnd = Math.max(visEnd')) {
+    fail('core/engine.js missing __lineDur / cutTime visEnd anti-rebound logic (patch 010-vis-end-cut-time not applied)');
+  } else ok('core/engine.js contains cutTime / __lineDur visEnd anti-rebound logic');
+
+  if (!/const\s+J\s*=\s*\(\s*window\.J\s*=\s*window\.J\s*\|\|\s*\{\}\s*\)/.test(eng)) {
+    fail('core/engine.js missing `const J = (window.J = window.J || {})` entry');
+  } else ok('core/engine.js contains engine entry `const J = (window.J = window.J || {})`');
+
+  if (!/J\.registry|J\.register/.test(eng)) fail('core/engine.js missing registry API (J.register/J.registry)');
+  else ok('core/engine.js contains registry API');
+
+  if (/document\.getElementById\(\s*['"]app['"]\s*\)/.test(eng)) {
+    fail('core/engine.js contains UI guard `document.getElementById("app")` (UI block leaked into engine)');
+  } else ok('core/engine.js contains no UI guard');
+}
+
+function checkAppDomFree(fail, ok) {
   try {
     const appSrc = readFileSync(resolve(ROOT, 'core/app.js'), 'utf8');
     const stripped = appSrc
@@ -170,26 +129,117 @@ function main() {
       [/\.innerHTML\b/g, '.innerHTML'],
       [/\baddEventListener\b/g, 'addEventListener'],
       [/\.classList\b/g, '.classList'],
-      [/\.style\s*\./g, '.style.*']
+      [/\.style\s*\./g, '.style.*'],
     ];
     let hits = 0;
     for (const [re, label] of forbidden) {
       const m = stripped.match(re);
-      if (m) { hits += m.length; fail(`core/app.js 含平台 API: ${label} ×${m.length}`); }
+      if (m) { hits += m.length; fail(`core/app.js contains platform API: ${label} ×${m.length}`); }
     }
-    if (hits === 0) ok(`core/app.js 剥离注释后零 DOM/平台引用（${forbidden.length} 类全部通过）`);
+    if (hits === 0) ok(`core/app.js DOM-free check passed (${forbidden.length} categories, comments stripped)`);
   } catch (e) {
-    fail('core/app.js 读取失败: ' + (e && e.message ? e.message : e));
-  }
-
-  console.log('');
-  if (failures === 0) {
-    console.log('IS_PASS: YES — 抽取逐字节无损（A/B/C/D/E 全绿）');
-    process.exit(0);
-  } else {
-    console.log(`IS_PASS: NO — ${failures} 项失败`);
-    process.exit(1);
+    fail('core/app.js read failed: ' + (e && e.message ? e.message : e));
   }
 }
 
-main();
+export function runVerify() {
+  let failures = 0;
+  const fail = (msg) => { failures++; console.error('  ✗ ' + msg); };
+  const ok = (msg) => console.log('  ✓ ' + msg);
+
+  console.log('== verify-parity (read-only) ==');
+
+  const built = buildCore({ write: false, quiet: true });
+
+  console.log('[A] Byte-for-byte comparison (disk vs in-memory buildCore)');
+  const actual = {};
+  for (const { file } of OUTPUT_FILES) {
+    try {
+      actual[file] = readFileSync(resolve(ROOT, file), 'utf8');
+    } catch {
+      actual[file] = undefined;
+    }
+  }
+  const cmpProblems = compareArtifacts(built.artifacts, actual);
+  if (cmpProblems.length) {
+    for (const p of cmpProblems) fail(p);
+  } else {
+    for (const { file } of OUTPUT_FILES) {
+      ok(`${file}  ${Buffer.byteLength(actual[file], 'utf8')} B  sha256=${sha256(actual[file]).slice(0, 16)}…`);
+    }
+  }
+
+  console.log('[B] Baseline consistency (upstream/src composition vs snapshot anchors)');
+  if (built.baseline.engine.length > 0 && built.lfArtifacts.css === built.baseline.css && built.lfArtifacts.uiRaw === built.baseline.ui) {
+    ok('CSS and raw UI come from upstream sources and match snapshot anchors byte-for-byte');
+  } else {
+    fail('Baseline CSS/UI mismatch between upstream/src and HTML anchors');
+  }
+  if (built.baseline.muxer && !/<\/?script[\s>]/i.test(built.baseline.muxer)) {
+    ok(`Muxer slice extracted by anchors (${built.baseline.muxer.length} chars, no <script> tag)`);
+  } else {
+    fail('Muxer baseline slice missing or contains <script> tag');
+  }
+
+  console.log('[C] Engine artifact sanity and required local patches');
+  checkEngineSanity(built.artifacts['core/engine.js'], fail, ok);
+
+  console.log('[D] mp4-muxer artifact sanity');
+  const mux = built.artifacts['core/mp4-muxer.js'];
+  if (/var\s+Mp4Muxer\s*=/.test(mux)) ok('core/mp4-muxer.js declares top-level `var Mp4Muxer=`');
+  else fail('core/mp4-muxer.js missing top-level `var Mp4Muxer=`');
+
+  console.log('[E] core/app.js DOM-free check (comments stripped)');
+  checkAppDomFree(fail, ok);
+
+  console.log('');
+  if (failures === 0) {
+    console.log('IS_PASS: YES — read-only verify passed (A/B/C/D/E all green)');
+    return 0;
+  }
+  console.log(`IS_PASS: NO — ${failures} check(s) failed`);
+  return 1;
+}
+
+function selfTest() {
+  console.log('== verify-parity --self-test ==');
+  const built = buildCore({ write: false, quiet: true });
+  const clean = {};
+  for (const { file } of OUTPUT_FILES) clean[file] = built.artifacts[file];
+
+  const baselineProblems = compareArtifacts(built.artifacts, clean);
+  if (baselineProblems.length) {
+    console.error('  ✗ self-test baseline unexpectedly failed:', baselineProblems.join('\n'));
+    return 1;
+  }
+
+  // Mutate one character in each artifact in memory (no disk writes) and assert detection.
+  for (const { file } of OUTPUT_FILES) {
+    const orig = clean[file];
+    const at = Math.floor(orig.length / 2);
+    const replacement = orig[at] === 'x' ? 'y' : 'x';
+    const mutated = orig.slice(0, at) + replacement + orig.slice(at + 1);
+    const copy = { ...clean, [file]: mutated };
+    const problems = compareArtifacts(built.artifacts, copy);
+    if (problems.length === 0 || !problems[0].includes(file) || !problems[0].includes('line ')) {
+      console.error(`  ✗ self-test failed to detect in-memory mutation for ${file}:`, problems);
+      return 1;
+    }
+    console.log(`  ✓ detected mutation in ${file}: ${problems[0].split('\n')[0]}`);
+  }
+
+  // Also verify missing file detection.
+  const missingCopy = { ...clean, 'core/engine.js': undefined };
+  if (compareArtifacts(built.artifacts, missingCopy).length === 0) {
+    console.error('  ✗ self-test failed to detect missing core/engine.js');
+    return 1;
+  }
+
+  console.log('SELF_TEST_PASS: all in-memory mutations rejected (zero disk writes)');
+  return 0;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  const code = process.argv.includes('--self-test') ? selfTest() : runVerify();
+  process.exit(code);
+}

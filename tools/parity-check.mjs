@@ -12,7 +12,7 @@
  *        ④ 深度 ≤2：depth ∈ {0,1,2}；
  *        ⑤ 桌面锚点存在：desktop 指向的 id 必须在桌面 DOM（index.html 或 legacy-ui 引用）中真实存在；
  *        ⑥ 移动锚点存在：mobile 指向的文件必须存在，且锚点串必须出现在该文件里；
- *        ⑦ 基线一致：与 T04 产出的 tools/.t04-out/t04-coverage.json 的控件基线逐项一致（复用，不另起一套）。
+ *        ⑦ 基线一致：与 T04 产出的 tools/.qa-out/t04-coverage.json 的控件基线逐项一致（复用，不另起一套）。
  *   3) 生成 docs/FEATURE-PARITY.md（逐项可达性表）。
  *
  * 用法：
@@ -33,7 +33,7 @@ const SRC_HTML = resolve(ROOT, '..', '上游源码', 'JIZURA-v0.13.0-只读基�
 const DESKTOP_HTML = join(ROOT, 'desktop', 'renderer', 'index.html');
 const LEGACY_UI = join(ROOT, 'desktop', 'renderer', 'legacy-ui.js');
 const MOBILE_SRC = join(ROOT, 'mobile', 'src');
-const T04_COVERAGE = join(__dirname, '.t04-out', 't04-coverage.json');
+const T04_COVERAGE = join(__dirname, '.qa-out', 't04-coverage.json');
 
 /* 原 DOM 控件区（1-based 闭区间 L469–779） */
 const DOM_FROM = 469;
@@ -163,13 +163,13 @@ function runChecks(map, union, anchors) {
           `与 T04 覆盖表基线不一致：仅本工具=${onlyBaseline.join(',') || '∅'}；仅 T04=${onlyT04.join(',') || '∅'}`,
         );
       } else {
-        warnings.push(`已复用 T04 覆盖表基线（tools/.t04-out/t04-coverage.json）：${t04.size} 个控件一致`);
+        warnings.push(`已复用 T04 覆盖表基线（tools/.qa-out/t04-coverage.json）：${t04.size} 个控件一致`);
       }
     } catch (e) {
       warnings.push(`读取 T04 覆盖表失败（跳过一致性断言）：${e && e.message ? e.message : e}`);
     }
   } else {
-    warnings.push('未找到 tools/.t04-out/t04-coverage.json（跳过基线一致性断言）');
+    warnings.push('未找到 tools/.qa-out/t04-coverage.json（跳过基线一致性断言）');
   }
 
   return { errors, warnings, rows };
