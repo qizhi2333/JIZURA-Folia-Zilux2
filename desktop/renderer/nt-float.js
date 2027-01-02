@@ -90,7 +90,7 @@
 
     var foliaFrame = null, foliaModeActive = false, lastSnap = null, lastFrameUrl = null;
     function showFrame(url) {
-      if (!url || foliaModeActive) return;
+      if (!url || foliaModeActive || zlModeActive) return;
       img.src = url;
       placeholder.style.display = 'none';
       lastFrameUrl = url;

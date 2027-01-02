@@ -211,8 +211,8 @@
   function pushFrame() {
     var br = bridge(); if (!br || !st.preview || frameBusy) return;
     var app = A(); var s = app && app.state; if (!s || !s.plan) return;
-    // Folia 模式且主预览已隐藏时，由浮窗直接挂 SSE iframe（无需推 JPEG 帧）
-    if (s.project && s.project.mode === 'folia' && !st.previewKeepOpen) return;
+    // Folia / Zilux2 模式且主预览已隐藏时，由浮窗直接挂 SSE iframe（无需推 JPEG 帧，避免后台解码抢资源）
+    if (s.project && (s.project.mode === 'folia' || s.project.mode === 'zilux2') && !st.previewKeepOpen) return;
     // 若主预览正在显示，直接复用主画布像素（便宜）；隐藏时用离屏画布渲染
     var vp = $('viewport'), cv = $('view');
     var vpVisible = vp && vp.offsetWidth > 10 && vp.offsetHeight > 10;

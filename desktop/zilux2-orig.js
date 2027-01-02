@@ -25,6 +25,60 @@ let server = null, port = 0, token = '', registered = false, mainWinRef = null;
 const clients = new Set();
 let lastFrame = null;
 
+// Smooth, strictly monotonic playback clock for SSE consumers (main preview + floating preview).
+// JIZURA's audio clock (AP.time) and transport updates can arrive slightly out of order or at
+// irregular intervals; sending raw positions over SSE causes the live runtime's clock to stutter.
+const sseClock = { posMs: 0, perfAt: 0, playing: false, durMs: 0, initialized: false, lastBroadcast: -1 };
+let clockTimer = null;
+
+function ingestClockTarget(targetMs, playing, durMs) {
+  const nowPerf = performance.now(), nowWall = Date.now();
+  const t = Math.max(0, Number(targetMs) || 0);
+  const play = playing === true;
+  if (!sseClock.initialized || play !== sseClock.playing) {
+    sseClock.initialized = true;
+    sseClock.posMs = t; sseClock.perfAt = nowPerf; sseClock.playing = play;
+    sseClock.durMs = Number(durMs) || 0; sseClock.lastBroadcast = -1;
+    return;
+  }
+  const est = sseClock.playing ? sseClock.posMs + (nowPerf - sseClock.perfAt) : sseClock.posMs;
+  sseClock.durMs = Number(durMs) || sseClock.durMs;
+  const drift = t - est;
+  if (!play || Math.abs(drift) > 120) {
+    sseClock.posMs = t; sseClock.perfAt = nowPerf; sseClock.lastBroadcast = -1;
+  }
+  void nowWall;
+}
+function currentSsePos(nowPerf) {
+  const pos = sseClock.playing ? sseClock.posMs + (nowPerf - sseClock.perfAt) : sseClock.posMs;
+  return Math.max(0, sseClock.durMs > 0 ? Math.min(pos, sseClock.durMs) : pos);
+}
+function broadcastClockTick() {
+  if (!sseClock.initialized || !clients.size || !lastFrame || !lastFrame.media) return;
+  const nowPerf = performance.now(), nowWall = Date.now();
+  const pos = currentSsePos(nowPerf);
+  if (Math.abs(pos - sseClock.lastBroadcast) < 1) return; // paused and unchanged: skip redundant frames
+  sseClock.lastBroadcast = pos;
+  lastFrame = Object.assign({}, lastFrame, {
+    sentAt: nowWall,
+    media: Object.assign({}, lastFrame.media, { positionMs: Math.round(pos * 10) / 10, sentAt: nowWall }),
+  });
+  const payload = 'data: ' + JSON.stringify(lastFrame) + '\n\n';
+  for (const res of clients) { try { res.write(payload); } catch (e) {} }
+}
+function ensureClockTimer() {
+  if (clockTimer) return;
+  clockTimer = setInterval(broadcastClockTick, 80);
+  if (clockTimer && typeof clockTimer.unref === 'function') clockTimer.unref();
+}
+function smoothMediaForSse(media, nowMs) {
+  if (!media || typeof media !== 'object') return media;
+  ingestClockTarget(media.positionMs, media.playing, media.durationMs);
+  ensureClockTimer();
+  const pos = currentSsePos(performance.now());
+  return Object.assign({}, media, { positionMs: Math.round(pos * 10) / 10, sentAt: nowMs });
+}
+
 function handleStatic(req, res, pathname) {
   let p = pathname;
   // /live/<token>/ 或 /live/<token>/index.html 都映射到根 index.html
@@ -78,8 +132,14 @@ function ensureServer() {
         });
         res.write(': connected\n\n');
         clients.add(res);
+        ensureClockTimer();
         if (lastFrame) {
-          try { res.write('data: ' + JSON.stringify(lastFrame) + '\n\n'); } catch (e) {}
+          try {
+            const snap = lastFrame.media && sseClock.initialized
+              ? Object.assign({}, lastFrame, { media: Object.assign({}, lastFrame.media, { positionMs: Math.round(currentSsePos(performance.now()) * 10) / 10 }) })
+              : lastFrame;
+            res.write('data: ' + JSON.stringify(snap) + '\n\n');
+          } catch (e) {}
         }
         req.on('close', () => clients.delete(res));
         return;
@@ -100,7 +160,11 @@ function pageUrl() { return 'http://127.0.0.1:' + port + '/live/' + token + '/';
 
 function publishFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
-  lastFrame = Object.assign({ version: 2, sentAt: Date.now() }, frame, { sentAt: Date.now() });
+  const now = Date.now();
+  lastFrame = Object.assign({ version: 2, sentAt: now }, frame, {
+    sentAt: now,
+    media: frame.media ? smoothMediaForSse(frame.media, now) : frame.media,
+  });
   const payload = 'data: ' + JSON.stringify(lastFrame) + '\n\n';
   for (const res of clients) { try { res.write(payload); } catch (e) {} }
 }
@@ -136,8 +200,13 @@ function register(win) {
 function dispose() {
   for (const res of clients) { try { res.end(); } catch (e) {} }
   clients.clear();
+  if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
+  sseClock.initialized = false;
   if (server) { try { server.close(); } catch (e) {} server = null; }
   registered = false;
 }
 
-module.exports = { register, dispose, ensureServer, pageUrl, publishFrame };
+module.exports = {
+  register, dispose, ensureServer, pageUrl, publishFrame,
+  _clockForTest: { ingestClockTarget, currentSsePos, sseClock },
+};
