@@ -496,9 +496,18 @@ function verifyBuiltArtifacts() {
       });
   }
 
-  const nsisFiles = existsSync(DIST)
-    ? readdirSync(DIST).filter((f) => /^JIZURA-Setup-.*\.exe$/i.test(f)).map((f) => join(DIST, f))
-    : [];
+  // Only verify the CURRENT version's installer (ignore historical installers left in dist/)
+  const currentVersion = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+  let expectedNsisName = `JIZURA-Setup-${currentVersion}.exe`;
+  const latestYmlPath = join(DIST, 'latest.yml');
+  if (existsSync(latestYmlPath)) {
+    try {
+      const ly = readFileSync(latestYmlPath, 'utf8');
+      const mPath = ly.match(/(?:^|\n)path:\s*([^\s]+\.exe)/);
+      if (mPath && mPath[1].includes(currentVersion)) expectedNsisName = mPath[1].trim();
+    } catch { /* fallback to version-based name */ }
+  }
+  const nsisFiles = existsSync(join(DIST, expectedNsisName)) ? [join(DIST, expectedNsisName)] : [];
   if (nsisFiles.length > 0) {
     const sevenZip = findSevenZip();
     for (const nsis of nsisFiles) {
