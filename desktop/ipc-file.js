@@ -26,7 +26,24 @@ let lastExportDir = null;
 let smokeOut = null;
 
 /* --------------------------------------------------------------- 配置 */
-function setSmokeOut(dir) { smokeOut = dir ? path.resolve(dir) : null; }
+function ensureSmokeOutDir(dir) {
+  const insideAsar = (p) => /(?:^|[\\/])[^\\/]+\.asar([\\/]|$)/i.test(String(p || ''));
+  let target = dir ? path.resolve(dir) : '';
+  if (!target || insideAsar(target)) {
+    try { target = path.join(app.getPath('temp'), 'jizura-smoke-out'); }
+    catch (e) { target = path.join(require('node:os').tmpdir(), 'jizura-smoke-out'); }
+  }
+  try {
+    fs.mkdirSync(target, { recursive: true });
+    if (fs.statSync(target).isDirectory()) return target;
+  } catch (e) { /* fall back to os temp below */ }
+  const fallback = path.join(require('node:os').tmpdir(), 'jizura-smoke-out');
+  fs.mkdirSync(fallback, { recursive: true });
+  return fallback;
+}
+function setSmokeOut(dir) {
+  smokeOut = dir ? ensureSmokeOutDir(dir) : null;
+}
 function isSmoke() { return !!smokeOut; }
 function getLastExportDir() { return lastExportDir; }
 function rememberDir(p) { try { lastExportDir = path.dirname(p); } catch (e) { /* 忽略 */ } }
@@ -135,7 +152,7 @@ function register() {
     const { suggestedName, types } = payload || {};
     let target;
     if (smokeOut) {
-      fs.mkdirSync(smokeOut, { recursive: true });
+      smokeOut = ensureSmokeOutDir(smokeOut);
       target = path.join(smokeOut, suggestedName || 'smoke.mp4');
     } else {
       const win = BrowserWindow.fromWebContents(evt.sender);
@@ -251,4 +268,4 @@ async function dispose() {
 }
 
 module.exports = {
-  safeDefaultDir, defaultPath, register, dispose, setSmokeOut, isSmoke, rememberDir, getLastExportDir, defaultPath };
+  safeDefaultDir, defaultPath, register, dispose, setSmokeOut, ensureSmokeOutDir, isSmoke, rememberDir, getLastExportDir, defaultPath };
