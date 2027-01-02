@@ -255,7 +255,7 @@ let windowState;
 let timelineWindow;
 let ntFloat;
 let foliaOrig;
-let liveStream = null, appUpdater = null, zilux2Orig = null, alphaExport = null, videoCompress = null;
+let liveStream = null, appUpdater = null, zilux2Orig = null, alphaExport = null, videoCompress = null, cacheCleanup = null;
 try {
   appProtocol = require('./app-protocol');
   ipcFile = require('./ipc-file');
@@ -269,6 +269,7 @@ try {
   try { ntFloat = require('./nt-float'); } catch (err) { console.error('nt-float unavailable:', err && err.message); ntFloat = null; }
   try { liveStream = require('./live-stream'); } catch (err) { console.error('live-stream unavailable:', err && err.message); }
   try { appUpdater = require('./updater'); } catch (err) { console.error('updater unavailable:', err && err.message); }
+  try { cacheCleanup = require('./cache-cleanup'); } catch (err) { console.error('cache-cleanup unavailable:', err && err.message); cacheCleanup = null; }
   try { zilux2Orig = require('./zilux2-orig'); } catch (err) { console.error('zilux2-orig unavailable:', err && err.message); }
   try { alphaExport = require('./alpha-export'); } catch (err) { console.error('alpha-export unavailable:', err && err.message); }
   try { videoCompress = require('./video-compress'); } catch (err) { console.error('video-compress unavailable:', err && err.message); videoCompress = null; }
@@ -394,7 +395,7 @@ if (!gotLock) {
     return win;
   }
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     if (!USE_FILE_PROTOCOL) appProtocol.handle(ROOT);
 
     ipcFile.register();
@@ -425,6 +426,14 @@ if (!gotLock) {
         app.setAsDefaultProtocolClient('jizura', process.execPath, [path.resolve(process.argv[1])]);
       }
     } catch (e) { /* 非打包环境可能失败，忽略 */ }
+
+    // Clear pure caches before creating any BrowserWindow (never touches Local Storage / IndexedDB).
+    if (cacheCleanup && typeof cacheCleanup.runStartupCleanup === 'function') {
+      await cacheCleanup.runStartupCleanup({
+        app, session, asr,
+        log: (m) => { try { console.log('[cache-cleanup] ' + m); } catch (e) {} }
+      }).catch((err) => { console.warn('[cache-cleanup] startup cleanup error:', err && err.message); });
+    }
 
     mainWin = createWindow();
     timelineWindow.attach(mainWin, { fileProtocol: USE_FILE_PROTOCOL });
