@@ -16,13 +16,13 @@ export function isSdkUsable(dir) {
     && existsSync(join(dir, 'build-tools', '34.0.0', 'd8.bat'));
 }
 
-export function resolveSdkDir(env, extraCandidates = []) {
+export function resolveSdkDir(env, extraCandidates = [], includeLegacyFallback = true) {
   const candidates = [
     env.JIZURA_ANDROID_HOME,
     env.ANDROID_HOME,
     env.ANDROID_SDK_ROOT,
     ...extraCandidates,
-    'C:/rea-env/android-sdk',
+    ...(includeLegacyFallback ? ['C:/rea-env/android-sdk'] : []),
   ].filter(Boolean);
   for (const c of candidates) {
     if (isSdkUsable(c)) return resolve(c);

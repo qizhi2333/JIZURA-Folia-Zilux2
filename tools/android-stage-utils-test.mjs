@@ -24,7 +24,7 @@ try {
   fs.writeFileSync(path.join(goodSdk, 'build-tools', '34.0.0', 'd8.bat'), 'x');
   assert.equal(isSdkUsable(goodSdk), true);
   assert.equal(resolveSdkDir({ ANDROID_HOME: badSdk, JIZURA_ANDROID_HOME: goodSdk }, []), path.resolve(goodSdk));
-  assert.equal(resolveSdkDir({ ANDROID_HOME: badSdk }, []), null);
+  assert.equal(resolveSdkDir({ ANDROID_HOME: badSdk }, [], false), null);
 
   assert.equal(formatGradleLocalProperty('sdk.dir', 'C:\\sdk\\dir'), 'sdk.dir=C:\\\\sdk\\\\dir\n');
 
