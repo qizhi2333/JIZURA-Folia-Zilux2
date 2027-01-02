@@ -197,4 +197,7 @@ for (const name of jsCalls) {
 }
 check(/JizuraAsr\.modelStatus\(\)/.test(lyrics), 'LyricsTab 挂载/刷新调用 modelStatus()');
 
+const embedSrc = read('scripts/build-android-embedded.mjs');
+check(embedSrc.includes("'sync', 'android'"), 'build-android-embedded.mjs 使用 cap sync android 生成原生插件配置');
+check(embedSrc.includes('cordova.variables.gradle'), 'build-android-embedded.mjs 检查并兜底 cordova.variables.gradle');
 console.log(`ANDROID_PROJECT_TEST PASS (${passed} checks)`);
