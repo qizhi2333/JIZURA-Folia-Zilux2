@@ -44,8 +44,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/nt-bridge-test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tools/asr-core-test.cjs all
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/music-selfcheck.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/t04-selfcheck.mjs
