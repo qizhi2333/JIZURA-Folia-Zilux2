@@ -68,6 +68,7 @@ function firstExistingPath(list) {
 
 function getCoreJvc() {
   const candidates = [
+    path.join(__dirname, 'core', 'video-compress.js'),
     path.join(__dirname, '..', 'core', 'video-compress.js'),
     path.resolve(process.cwd(), 'core', 'video-compress.js'),
   ];
