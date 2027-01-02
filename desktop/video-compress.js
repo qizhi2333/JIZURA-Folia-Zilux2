@@ -66,6 +66,77 @@ function firstExistingPath(list) {
   return null;
 }
 
+function getCoreJvc() {
+  const candidates = [
+    path.join(__dirname, '..', 'core', 'video-compress.js'),
+    path.resolve(process.cwd(), 'core', 'video-compress.js'),
+  ];
+  for (const file of candidates) {
+    try {
+      const m = require(file);
+      if (m && typeof m.resolveCompressConfig === 'function') return m;
+      if (globalThis.JVC && typeof globalThis.JVC.resolveCompressConfig === 'function') return globalThis.JVC;
+    } catch (_err) {}
+  }
+  if (globalThis.JVC && typeof globalThis.JVC.resolveCompressConfig === 'function') return globalThis.JVC;
+  return null;
+}
+
+function fallbackResolveCompressConfig(input) {
+  const modes = ['off', 'light', 'balanced', 'small', 'customSize'];
+  const raw = input && typeof input === 'object' ? input : (typeof input === 'string' ? { mode: input } : {});
+  const mode = modes.indexOf(raw.mode) !== -1 ? raw.mode : 'off';
+  let targetMB = Number(raw.targetMB);
+  if (!Number.isFinite(targetMB) || targetMB < 1) targetMB = 100;
+  targetMB = Math.min(8192, targetMB);
+  return {
+    mode,
+    targetMB,
+    downscale: Boolean(raw.downscale),
+    stripGrain: Boolean(raw.stripGrain),
+    codec: ['auto', 'h264', 'h265'].indexOf(raw.codec) !== -1 ? raw.codec : 'auto',
+  };
+}
+
+/**
+ * 将渲染层的 project.compress 配置映射为 FFmpeg 压缩参数（纯函数，可单测）。
+ * - off        → 不压缩
+ * - light      → crf-clear, crf=21
+ * - balanced   → crf-clear, crf=24
+ * - small      → crf-clear, crf=27
+ * - customSize → target-size（两遍编码，需要有效时长）
+ */
+function compressOptionsFromProject(input, opts) {
+  const jvc = getCoreJvc();
+  const cfg = jvc ? jvc.resolveCompressConfig(input) : fallbackResolveCompressConfig(input);
+  const o = opts || {};
+  const out = {
+    mode: cfg.mode,
+    stripGrain: Boolean(cfg.stripGrain),
+    preset: 'crf-clear',
+  };
+  if (cfg.mode === 'off') return out;
+  if (cfg.mode === 'light') out.crf = 21;
+  else if (cfg.mode === 'balanced') out.crf = 24;
+  else if (cfg.mode === 'small') out.crf = 27;
+  else if (cfg.mode === 'customSize') {
+    out.preset = 'target-size';
+    out.targetMB = cfg.targetMB;
+  }
+  if (cfg.downscale) {
+    const w = Number(o.width) || 0;
+    const h = Number(o.height) || 0;
+    let dims = null;
+    if (w > 0 && h > 0) {
+      dims = jvc && typeof jvc.effectiveDimensions === 'function'
+        ? jvc.effectiveDimensions(w, h, w / h, cfg)
+        : [Math.max(2, Math.round(w / 2) * 2), Math.max(2, Math.round(h / 2) * 2)];
+    }
+    if (dims && dims[0] > 0 && dims[1] > 0) out.resolution = dims;
+  }
+  return out;
+}
+
 function findFfmpeg() {
   return firstExistingPath(candidateFfmpegPaths()) || 'ffmpeg';
 }
@@ -450,8 +521,10 @@ async function compressFile(opts, hooks) {
   if (signal && signal.aborted) {
     return { ok: false, cancelled: true, error: '已取消压缩' };
   }
-  const duration = probe && probe.ok ? Number(probe.duration) || 0 : 0;
-  if (preset === 'target-size' && (!probe || !probe.ok || !(duration > 0))) {
+  const probedDuration = probe && probe.ok ? Number(probe.duration) || 0 : 0;
+  const optDuration = Number(o.durationSec);
+  const duration = (Number.isFinite(optDuration) && optDuration > 0) ? optDuration : probedDuration;
+  if (preset === 'target-size' && !(duration > 0)) {
     return { ok: false, error: '无法读取视频时长，无法计算目标码率' };
   }
 
@@ -485,7 +558,7 @@ async function compressFile(opts, hooks) {
   };
 
   const cleanupTmp = () => {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_err) {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch (_err) {}
   };
   const emitProgress = (percent, stage) => {
     if (!onProgress) return;
@@ -570,6 +643,172 @@ async function compressFile(opts, hooks) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 字节流压缩（内存 Blob → 系统临时文件 → compressFile → 字节返回，临时目录必清理） */
+/* -------------------------------------------------------------------------- */
+
+const MAX_BUFFER_INPUT_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+
+function toInputBuffer(inputBytes) {
+  if (inputBytes == null) return null;
+  if (Buffer.isBuffer(inputBytes)) {
+    return Buffer.from(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength);
+  }
+  if (inputBytes instanceof Uint8Array) {
+    return Buffer.from(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength);
+  }
+  if (inputBytes instanceof ArrayBuffer) {
+    return Buffer.from(new Uint8Array(inputBytes));
+  }
+  if (ArrayBuffer.isView(inputBytes)) {
+    return Buffer.from(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength);
+  }
+  return null;
+}
+
+function removeDirRobust(dir) {
+  if (!dir) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  } catch (_err) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_e) {}
+  }
+}
+
+/**
+ * 压缩内存中的 MP4 字节，返回压缩后的字节（不落用户目录）。
+ * @param {Buffer|Uint8Array|ArrayBuffer} inputBytes
+ * @param {object} opts - { compress, preset, crf, targetMB, resolution, stripGrain, width, height, durationSec, signal }
+ * @param {object} hooks - { onProgress(info), signal }
+ */
+async function compressBuffer(inputBytes, opts = {}, hooks = {}) {
+  const o = opts || {};
+  const h = hooks || {};
+  const signal = o.signal || h.signal || null;
+  const onProgress = typeof h.onProgress === 'function' ? h.onProgress : null;
+
+  const buf = toInputBuffer(inputBytes);
+  if (!buf || buf.byteLength <= 0) {
+    return { ok: false, error: '压缩输入为空或类型不受支持（需要 Uint8Array / Buffer / ArrayBuffer）' };
+  }
+  if (buf.byteLength > MAX_BUFFER_INPUT_BYTES) {
+    return { ok: false, error: '视频过大（超过 4GB 内存压缩上限），请使用文件路径压缩' };
+  }
+  if (signal && signal.aborted) {
+    return { ok: false, cancelled: true, error: '已取消压缩' };
+  }
+
+  const originalBytes = buf.length;
+  const rawCompress = o.compress !== undefined ? o.compress : null;
+  const mapped = compressOptionsFromProject(rawCompress, {
+    width: o.width,
+    height: o.height,
+  });
+  const mode = mapped.mode;
+
+  // 显式 compress 配置时按 compress 模式驱动；未传 compress 时兼容直接传 preset/crf/targetMB 调用
+  let preset, crf, targetMB, stripGrain, resolution;
+  if (o.compress !== undefined && o.compress !== null) {
+    if (mode === 'off') {
+      return {
+        ok: true,
+        bytes: buf,
+        originalBytes,
+        outputBytes: originalBytes,
+        savedPercent: 0,
+        largerThanOriginal: false,
+        skipped: true,
+      };
+    }
+    preset = mapped.preset;
+    crf = mapped.crf;
+    targetMB = mapped.targetMB;
+    stripGrain = mapped.stripGrain;
+    resolution = mapped.resolution || null;
+  } else {
+    preset = ['crf-clear', 'crf-hevc', 'target-size'].indexOf(o.preset) !== -1 ? o.preset : 'crf-clear';
+    crf = o.crf;
+    targetMB = o.targetMB;
+    stripGrain = Boolean(o.stripGrain);
+    resolution = Array.isArray(o.resolution) ? o.resolution : (mapped.resolution || null);
+  }
+
+  // 分辨率降档：compress.downscale 为真且未显式给 width/height 时，稍后 probe 源尺寸再算一次
+  const jvcCore = getCoreJvc();
+  const cfgObj = rawCompress !== null ? (jvcCore ? jvcCore.resolveCompressConfig(rawCompress) : fallbackResolveCompressConfig(rawCompress)) : null;
+
+  const tmpDir = path.join(os.tmpdir(), 'jizura-vbuf-' + crypto.randomBytes(6).toString('hex'));
+  const inputPath = path.join(tmpDir, 'input.mp4');
+  const outputPath = path.join(tmpDir, 'out.mp4');
+
+  try {
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.writeFileSync(inputPath, buf);
+    if (signal && signal.aborted) {
+      return { ok: false, cancelled: true, error: '已取消压缩' };
+    }
+
+    let durationSec = Number(o.durationSec);
+    if (preset === 'target-size' && !(Number.isFinite(durationSec) && durationSec > 0)) {
+      const p = await probeVideo(inputPath);
+      durationSec = p && p.ok ? Number(p.duration) || 0 : 0;
+    }
+    if (cfgObj && cfgObj.downscale && !resolution) {
+      const p = await probeVideo(inputPath);
+      if (p && p.ok && p.width > 0 && p.height > 0) {
+        if (jvcCore && typeof jvcCore.effectiveDimensions === 'function') {
+          resolution = jvcCore.effectiveDimensions(p.width, p.height, p.width / p.height, cfgObj);
+        }
+      }
+    }
+
+    const res = await compressFile({
+      inputPath,
+      outputPath,
+      overwrite: true,
+      preset,
+      crf,
+      targetMB,
+      durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined,
+      resolution,
+      stripGrain,
+      signal,
+    }, { onProgress, signal });
+
+    if (!res || !res.ok) {
+      return res || { ok: false, error: '压缩失败' };
+    }
+    if (res.largerThanOriginal) {
+      return {
+        ok: true,
+        bytes: buf,
+        originalBytes,
+        outputBytes: originalBytes,
+        attemptedBytes: res.outputBytes,
+        savedPercent: 0,
+        largerThanOriginal: true,
+      };
+    }
+
+    const outBuf = fs.readFileSync(res.outputPath || outputPath);
+    return {
+      ok: true,
+      bytes: outBuf,
+      originalBytes,
+      outputBytes: outBuf.length,
+      savedPercent: typeof res.savedPercent === 'number'
+        ? res.savedPercent
+        : Math.round((1 - outBuf.length / originalBytes) * 1000) / 10,
+      largerThanOriginal: false,
+    };
+  } catch (err) {
+    if (signal && signal.aborted) return { ok: false, cancelled: true, error: '已取消压缩' };
+    return { ok: false, error: '压缩异常：' + String(err && err.message || err) };
+  } finally {
+    removeDirRobust(tmpDir);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Electron IPC 注册（幂等）                                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -594,6 +833,7 @@ function register(mainWindowOrNull, electronOverride) {
     'jz:vcompress-pick',
     'jz:vcompress-probe',
     'jz:vcompress-start',
+    'jz:vcompress-start-buffer',
     'jz:vcompress-cancel',
     'jz:vcompress-open-folder',
   ];
@@ -640,6 +880,33 @@ function register(mainWindowOrNull, electronOverride) {
     }
   });
 
+  ipcMain.handle('jz:vcompress-start-buffer', async (event, payload) => {
+    if (currentJob) return { ok: false, error: '已有压缩任务正在进行' };
+    const p = payload || {};
+    const controller = new AbortController();
+    currentJob = { controller, startedAt: Date.now(), kind: 'buffer' };
+    try {
+      const res = await compressBuffer(p.bytes, {
+        compress: p.compress,
+        preset: p.preset,
+        crf: p.crf,
+        targetMB: p.targetMB,
+        stripGrain: p.stripGrain,
+        resolution: p.resolution,
+        durationSec: p.durationSec,
+        width: p.width,
+        height: p.height,
+        signal: controller.signal,
+      }, {
+        signal: controller.signal,
+        onProgress: (info) => safeSender(event, 'jz:vcompress-progress', info),
+      });
+      return res;
+    } finally {
+      currentJob = null;
+    }
+  });
+
   ipcMain.handle('jz:vcompress-cancel', async () => {
     if (currentJob && currentJob.controller) {
       try { currentJob.controller.abort(); } catch (_err) {}
@@ -665,6 +932,8 @@ function register(mainWindowOrNull, electronOverride) {
 module.exports = {
   register,
   compressFile,
+  compressBuffer,
+  compressOptionsFromProject,
   probeVideo,
   buildFfmpegArgs,
   parseProgressChunk,
@@ -672,5 +941,5 @@ module.exports = {
   findFfmpeg,
   findFfprobe,
   isRegistered: () => registered,
-  _internals: { resolveTargetOutput, runFfmpegStage },
+  _internals: { resolveTargetOutput, runFfmpegStage, toInputBuffer, MAX_BUFFER_INPUT_BYTES },
 };

@@ -191,6 +191,17 @@ const api = {
     saveAs: (tmpPath, suggestedName, ext) => ipcRenderer.invoke('alpha-export:save-as', { tmpPath, suggestedName, ext }),
   },
 
+  /* ---- 可选视频压缩（FFmpeg 二次压缩：文件或内存字节） ---- */
+  vcompress: {
+    pick: () => ipcRenderer.invoke('jz:vcompress-pick'),
+    probe: (inputPath) => ipcRenderer.invoke('jz:vcompress-probe', { inputPath }),
+    startFile: (opts) => ipcRenderer.invoke('jz:vcompress-start', opts || {}),
+    startBuffer: (payload) => ipcRenderer.invoke('jz:vcompress-start-buffer', payload || {}),
+    cancel: () => ipcRenderer.invoke('jz:vcompress-cancel'),
+    openFolder: (filePath) => ipcRenderer.invoke('jz:vcompress-open-folder', { filePath }),
+    onProgress: (fn) => { if (typeof fn !== 'function') return () => {}; const h = (_e, d) => fn(d || {}); ipcRenderer.on('jz:vcompress-progress', h); return () => ipcRenderer.removeListener('jz:vcompress-progress', h); }
+  },
+
   /* ---- 流数据上屏网关 ---- */
   live: {
     start: (cfg) => ipcRenderer.invoke('live:start', cfg || {}),

@@ -42,6 +42,8 @@ if (!JVC || typeof JVC.videoBitrateFor !== 'function') {
 const desktopMod = require(path.join(ROOT, 'desktop', 'video-compress.js'));
 const {
   compressFile,
+  compressBuffer,
+  compressOptionsFromProject,
   probeVideo,
   buildFfmpegArgs,
   parseProgressChunk,
@@ -369,6 +371,8 @@ await pureTest('parseProgressChunk 解析 out_time_us / out_time_ms / progress',
 await pureTest('模块导出与 IPC 惰性加载：纯 Node require 不抛错且导出齐全', () => {
   assert.equal(typeof desktopMod.register, 'function');
   assert.equal(typeof desktopMod.compressFile, 'function');
+  assert.equal(typeof desktopMod.compressBuffer, 'function');
+  assert.equal(typeof desktopMod.compressOptionsFromProject, 'function');
   assert.equal(typeof desktopMod.probeVideo, 'function');
   assert.equal(desktopMod.isRegistered(), false);
 });
@@ -388,6 +392,51 @@ await pureTest('parseDurationFromStderr 解析 Duration / 分辨率 / 码率与�
   const empty = parseDurationFromStderr('');
   assert.equal(empty.duration, 0);
   assert.equal(empty.durationKnown, false);
+});
+
+await pureTest('compressOptionsFromProject 映射 light/balanced/small 到 crf-clear 21/24/27', () => {
+  assert.deepEqual(compressOptionsFromProject({ mode: 'light' }, { width: 1920, height: 1080 }), {
+    mode: 'light', stripGrain: false, preset: 'crf-clear', crf: 21,
+  });
+  assert.deepEqual(compressOptionsFromProject({ mode: 'balanced', stripGrain: true }), {
+    mode: 'balanced', stripGrain: true, preset: 'crf-clear', crf: 24,
+  });
+  assert.deepEqual(compressOptionsFromProject({ mode: 'small' }), {
+    mode: 'small', stripGrain: false, preset: 'crf-clear', crf: 27,
+  });
+});
+
+await pureTest('compressOptionsFromProject customSize / downscale / off 映射正确', () => {
+  const custom = compressOptionsFromProject({ mode: 'customSize', targetMB: 80, downscale: true }, { width: 1920, height: 1080 });
+  assert.equal(custom.preset, 'target-size');
+  assert.equal(custom.targetMB, 80);
+  assert.deepEqual(custom.resolution, [1280, 720]);
+
+  const off = compressOptionsFromProject({ mode: 'off', downscale: true, stripGrain: true }, { width: 1920, height: 1080 });
+  assert.equal(off.mode, 'off');
+  assert.equal(off.resolution, undefined);
+});
+
+await pureTest('compressBuffer 纯参数校验：空输入拒绝、off 模式原样返回字节不跑 FFmpeg', async () => {
+  const empty = await compressBuffer(new Uint8Array(0), {});
+  assert.equal(empty.ok, false);
+  assert.ok(empty.error && empty.error.length > 0);
+
+  const notBytes = await compressBuffer('not-bytes', {});
+  assert.equal(notBytes.ok, false);
+
+  const src = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 1, 2, 3, 4]);
+  const r = await compressBuffer(src, { compress: { mode: 'off', downscale: true } });
+  assert.equal(r.ok, true);
+  assert.equal(r.skipped, true);
+  assert.equal(r.originalBytes, src.length);
+  assert.equal(r.outputBytes, src.length);
+  assert.equal(Buffer.from(r.bytes).compare(Buffer.from(src)), 0);
+
+  const ab = src.buffer.slice(src.byteOffset, src.byteOffset + src.byteLength);
+  const r2 = await compressBuffer(ab, { compress: { mode: 'off' } });
+  assert.equal(r2.ok, true);
+  assert.equal(Buffer.from(r2.bytes).compare(Buffer.from(src)), 0);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -426,6 +475,22 @@ function listVcompressTmpDirs() {
   } catch (_err) {
     return [];
   }
+}
+
+function listVbufTmpDirs() {
+  try {
+    return fs.readdirSync(os.tmpdir())
+      .filter((n) => n.startsWith('jizura-vbuf-'))
+      .map((n) => path.join(os.tmpdir(), n));
+  } catch (_err) {
+    return [];
+  }
+}
+
+function isMp4Bytes(bytes) {
+  if (!bytes || bytes.length < 12) return false;
+  const b = Buffer.from(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength || bytes.length);
+  return b.subarray(4, 8).toString('ascii') === 'ftyp';
 }
 
 console.log('\n[3] 真实 FFmpeg 集成测试');
@@ -686,7 +751,8 @@ try {
       };
       desktopMod.register(null, fakeElectron);
       desktopMod.register(null, fakeElectron); // 幂等重复注册
-      assert.equal(handlers.size, 5);
+      assert.equal(handlers.size, 6);
+      assert.ok(handlers.has('jz:vcompress-start-buffer'), '必须注册 jz:vcompress-start-buffer');
       assert.equal(desktopMod.isRegistered(), true);
 
       const sent = [];
@@ -707,6 +773,168 @@ try {
       assert.equal(firstRes.cancelled, true);
       assert.ok(sent.some((s) => s.ch === 'jz:vcompress-progress'), 'IPC start 应通过 sender.send 推送进度');
       console.log('  PASS  IPC mock：幂等注册、单任务锁、sender 进度推送与 jz:vcompress-cancel 联动取消');
+    }
+
+    // 生成较长的测试源（用于取消测试，避免压缩过快导致取消时已结束）
+    const longSrc = path.join(workDir, 'long_src.mp4');
+    const longGen = runSync(ffmpegBin, [
+      '-hide_banner', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000',
+      '-t', '20',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      longSrc,
+    ], 60000);
+    assert.equal(longGen.status, 0, '生成取消测试源失败：' + String(longGen.stderr || '').slice(-400));
+    const longBytes = fs.readFileSync(longSrc);
+
+    // 3k. compressBuffer：Uint8Array / Buffer / ArrayBuffer 输入均能压小，产物为有效 MP4，临时目录无残留
+    {
+      const beforeVbuf = new Set(listVbufTmpDirs());
+      const beforeVc = new Set(listVcompressTmpDirs());
+      const srcBuf = fs.readFileSync(src);
+      const progress = [];
+
+      const r1 = await compressBuffer(
+        new Uint8Array(srcBuf.buffer, srcBuf.byteOffset, srcBuf.byteLength),
+        { compress: { mode: 'balanced', targetMB: 100, downscale: false, stripGrain: false, codec: 'auto' }, durationSec: 4, width: 1280, height: 720 },
+        { onProgress: (info) => progress.push(info) }
+      );
+      assert.equal(r1.ok, true, JSON.stringify(r1));
+      assert.ok(r1.bytes instanceof Uint8Array || Buffer.isBuffer(r1.bytes), 'bytes 必须是 Buffer 或 Uint8Array');
+      assert.equal(isMp4Bytes(r1.bytes), true, '压缩结果必须是有效 MP4（ftyp 头）');
+      assert.ok(r1.outputBytes > 0 && r1.outputBytes < srcBuf.length, `outputBytes(${r1.outputBytes}) 应小于 originalBytes(${srcBuf.length})`);
+      assert.equal(r1.originalBytes, srcBuf.length);
+      assert.ok(r1.savedPercent > 0 && r1.savedPercent <= 100);
+      assert.equal(r1.largerThanOriginal, false);
+      assert.ok(progress.length > 0, 'compressBuffer 应转发进度回调');
+
+      // Buffer 直接输入 + customSize（提供 durationSec，targetMB=1 为合法下限）
+      const r2 = await compressBuffer(srcBuf, { compress: { mode: 'customSize', targetMB: 1 }, durationSec: 4, width: 1280, height: 720 });
+      assert.equal(r2.ok, true, JSON.stringify(r2));
+      assert.equal(isMp4Bytes(r2.bytes), true);
+      assert.ok(r2.bytes.length < srcBuf.length, `customSize 1MB 产物应小于源：${r2.bytes.length} < ${srcBuf.length}`);
+
+      // 目标体积远大于源（targetMB=100 作用于 3MB 源）→ largerThanOriginal 返回原字节且不报错
+      const rBig = await compressBuffer(srcBuf, { compress: { mode: 'customSize', targetMB: 100 }, durationSec: 4, width: 1280, height: 720 });
+      assert.equal(rBig.ok, true);
+      assert.equal(rBig.largerThanOriginal, true, '目标远大于源时 largerThanOriginal=true');
+      assert.equal(Buffer.compare(Buffer.from(rBig.bytes), srcBuf), 0, 'largerThanOriginal 时应返回原始字节');
+      assert.equal(rBig.outputBytes, srcBuf.length);
+
+      // ArrayBuffer 输入 + downscale 降一档分辨率
+      const ab = srcBuf.buffer.slice(srcBuf.byteOffset, srcBuf.byteOffset + srcBuf.byteLength);
+      const r3 = await compressBuffer(ab, {
+        compress: { mode: 'small', downscale: true, stripGrain: true },
+        durationSec: 4, width: 1280, height: 720,
+      });
+      assert.equal(r3.ok, true, JSON.stringify(r3));
+      assert.equal(isMp4Bytes(r3.bytes), true);
+      // 通过临时文件 probe 验证降分辨率确实生效
+      const verifyFile = path.join(workDir, 'verify_downscale.mp4');
+      fs.writeFileSync(verifyFile, Buffer.from(r3.bytes));
+      const vp = await probeVideo(verifyFile);
+      assert.equal(vp.ok, true);
+      assert.deepEqual([vp.width, vp.height], [854, 480], `downscale 后分辨率应为 854x480，实际 ${vp.width}x${vp.height}`);
+
+      const afterVbuf = listVbufTmpDirs().filter((d) => !beforeVbuf.has(d));
+      const afterVc = listVcompressTmpDirs().filter((d) => !beforeVc.has(d));
+      assert.equal(afterVbuf.length, 0, 'compressBuffer 后不应残留 jizura-vbuf-* 目录：' + afterVbuf.join(', '));
+      assert.equal(afterVc.length, 0, 'compressBuffer 后不应残留 jizura-vcompress-* 目录：' + afterVc.join(', '));
+      integrationStats.compressBuffer = { before: srcBuf.length, after: r1.outputBytes, savedPercent: r1.savedPercent };
+      console.log(`  PASS  compressBuffer：Uint8Array/Buffer/ArrayBuffer 输入均成功，${srcBuf.length} -> ${r1.outputBytes} bytes（-${r1.savedPercent}%），downscale=854x480，临时目录零残留`);
+    }
+
+    // 3l. compressBuffer：off 模式不跑 FFmpeg 直接返回原字节
+    {
+      const beforeVbuf = new Set(listVbufTmpDirs());
+      const srcBuf = fs.readFileSync(src);
+      const r = await compressBuffer(srcBuf, { compress: { mode: 'off' } });
+      assert.equal(r.ok, true);
+      assert.equal(r.skipped, true);
+      assert.equal(r.bytes.length, srcBuf.length);
+      assert.equal(Buffer.compare(Buffer.from(r.bytes), srcBuf), 0, 'off 模式应原样返回相同字节');
+      assert.equal(listVbufTmpDirs().filter((d) => !beforeVbuf.has(d)).length, 0);
+      console.log('  PASS  compressBuffer mode=off：字节完全一致且不创建临时目录');
+    }
+
+    // 3m. compressBuffer：运行中取消（AbortSignal）返回 cancelled=true 且无临时目录残留
+    {
+      const beforeVbuf = new Set(listVbufTmpDirs());
+      const beforeVc = new Set(listVcompressTmpDirs());
+      const ac = new AbortController();
+      const t0 = Date.now();
+      const p = compressBuffer(longBytes, { preset: 'crf-clear', crf: 18, signal: ac.signal }, {
+        onProgress: (info) => {
+          if (info && info.percent >= 1) ac.abort();
+        },
+      });
+      // 兜底定时取消（防止编码过快未触发进度回调）
+      const fallbackTimer = setTimeout(() => ac.abort(), 1500);
+      const res = await p;
+      clearTimeout(fallbackTimer);
+      const elapsedMs = Date.now() - t0;
+      assert.equal(res.ok, false, '取消应返回 ok:false：' + JSON.stringify(res));
+      assert.equal(res.cancelled, true, '取消应返回 cancelled:true：' + JSON.stringify(res));
+      await new Promise((r) => setTimeout(r, 500));
+      const afterVbuf = listVbufTmpDirs().filter((d) => !beforeVbuf.has(d));
+      const afterVc = listVcompressTmpDirs().filter((d) => !beforeVc.has(d));
+      assert.equal(afterVbuf.length, 0, '取消后 jizura-vbuf-* 必须清空：' + afterVbuf.join(', '));
+      assert.equal(afterVc.length, 0, '取消后 jizura-vcompress-* 必须清空：' + afterVc.join(', '));
+      console.log(`  PASS  compressBuffer 取消：${elapsedMs}ms 返回 cancelled=true，jizura-vbuf / jizura-vcompress 临时目录零残留`);
+    }
+
+    // 3n. IPC jz:vcompress-start-buffer：与 jz:vcompress-start 共用单任务锁 + jz:vcompress-cancel 取消有效
+    {
+      const handlers = new Map();
+      const fakeElectron = {
+        ipcMain: {
+          removeHandler(ch) { handlers.delete(ch); },
+          handle(ch, fn) {
+            if (handlers.has(ch)) throw new Error('重复注册 handler：' + ch);
+            handlers.set(ch, fn);
+          },
+        },
+        dialog: { async showOpenDialog() { return { canceled: true, filePaths: [] }; } },
+        shell: { showItemInFolder() {} },
+      };
+      desktopMod.register(null, fakeElectron);
+      const sent = [];
+      const event = { sender: { isDestroyed: () => false, send: (ch, data) => sent.push({ ch, data }) } };
+
+      const beforeVbuf = new Set(listVbufTmpDirs());
+      const beforeVc = new Set(listVcompressTmpDirs());
+
+      const bufStartPromise = handlers.get('jz:vcompress-start-buffer')(event, {
+        bytes: longBytes,
+        compress: { mode: 'light', crf: 18 },
+        durationSec: 20, width: 1280, height: 720,
+      });
+      await new Promise((r) => setTimeout(r, 150));
+
+      // 与 jz:vcompress-start 共享单任务锁：并发启动另一个文件任务或 buffer 任务都必须被拒绝
+      const concurrentFile = await handlers.get('jz:vcompress-start')(event, { inputPath: src, preset: 'crf-clear' });
+      assert.equal(concurrentFile.ok, false);
+      assert.match(concurrentFile.error, /已有压缩任务正在进行/);
+      const concurrentBuf = await handlers.get('jz:vcompress-start-buffer')(event, { bytes: longBytes, compress: { mode: 'light' } });
+      assert.equal(concurrentBuf.ok, false);
+      assert.match(concurrentBuf.error, /已有压缩任务正在进行/);
+
+      const cancelRes = await handlers.get('jz:vcompress-cancel')({}, {});
+      assert.deepEqual(cancelRes, { ok: true });
+      const bufRes = await bufStartPromise;
+      assert.equal(bufRes.ok, false);
+      assert.equal(bufRes.cancelled, true, 'jz:vcompress-start-buffer 应被 cancel 取消：' + JSON.stringify(bufRes));
+      assert.ok(sent.some((s) => s.ch === 'jz:vcompress-progress'), 'start-buffer 应推送进度到 jz:vcompress-progress');
+
+      await new Promise((r) => setTimeout(r, 500));
+      const afterVbuf = listVbufTmpDirs().filter((d) => !beforeVbuf.has(d));
+      const afterVc = listVcompressTmpDirs().filter((d) => !beforeVc.has(d));
+      assert.equal(afterVbuf.length, 0, 'IPC buffer 取消后不应残留 jizura-vbuf-*');
+      assert.equal(afterVc.length, 0, 'IPC buffer 取消后不应残留 jizura-vcompress-*');
+      integrationStats.ipcBufferCancel = { cancelled: bufRes.cancelled, leakedVbuf: afterVbuf.length };
+      console.log('  PASS  IPC start-buffer：已注册、与 start 共享单任务锁、cancel 取消成功且临时目录零残留');
     }
   }
 } catch (err) {
