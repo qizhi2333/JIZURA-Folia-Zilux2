@@ -101,7 +101,30 @@ function argValue(name) {
 const USE_FILE_PROTOCOL = process.argv.includes('--file-protocol');
 const SMOKE = process.argv.includes('--smoke-export');
 const REPRO = process.argv.includes('--repro');
-const SMOKE_OUT = path.resolve(argValue('smoke-out') || path.join(ROOT, 'tools', '.smoke-out'));
+function resolveSmokeOutDir() {
+  // Accept both --smoke-out=<dir> and --smoke-out <dir>
+  const argv = process.argv;
+  let explicit = process.env.JIZURA_SMOKE_OUT || argValue('smoke-out') || '';
+  if (!explicit) {
+    const i = argv.indexOf('--smoke-out');
+    if (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--')) explicit = argv[i + 1];
+  }
+  const insideAsar = (p) => /(?:^|[\\/])app\.asar([\\/]|$)/i.test(String(p || ''));
+  if (explicit) {
+    const abs = path.resolve(explicit);
+    if (!insideAsar(abs)) return abs;
+  }
+  // Dev checkout ROOT is a real directory outside app.asar; packaged app.asar is a file.
+  const candidate = path.join(ROOT, 'tools', '.smoke-out');
+  if (!insideAsar(ROOT) && !insideAsar(candidate) && !app.isPackaged) {
+    try {
+      // Avoid reusing a stale read-only/packaged directory
+      return path.resolve(candidate);
+    } catch (e) { /* fall through */ }
+  }
+  return path.resolve(path.join(app.getPath('temp'), 'jizura-smoke-out'));
+}
+const SMOKE_OUT = resolveSmokeOutDir();
 /* ---- 软件渲染兜底 + 「GPU 崩溃自愈」 ----
    GPU 进程异常退出时先落盘健康记录（userData/gpu-health.json），不立刻降级：
    偶发一次崩溃（驱动抖动 / 休眠唤醒）不应让所有后续启动永久退回软件渲染。
