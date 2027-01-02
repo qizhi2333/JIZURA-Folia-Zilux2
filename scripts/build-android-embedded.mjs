@@ -18,11 +18,11 @@
  *   node scripts/build-android-embedded.mjs --skip-web-build    # 跳过 npm run build -w @jizura/mobile
  */
 import {
-  cpSync, closeSync, existsSync, mkdirSync, openSync, readSync, readFileSync, readdirSync,
+  copyFileSync, cpSync, closeSync, existsSync, mkdirSync, openSync, readSync, readFileSync, readdirSync,
   rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
-import { basename, copyFileSync, delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { isAsciiPath, resolveSdkDir, resolveAsciiStageRoot, prepareAsciiStageProject } from './android-stage-utils.mjs';

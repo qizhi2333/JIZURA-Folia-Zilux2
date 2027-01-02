@@ -52,6 +52,27 @@ try {
   assert.ok(isAsciiPath(stageRoot));
   void fakeAndroid;
 
+
+// Verify every named import from node:* in build-android-embedded.mjs actually exists on that builtin module
+{
+  const scriptSrc = fs.readFileSync(path.join(process.cwd(), 'scripts', 'build-android-embedded.mjs'), 'utf8');
+  const importRe = /import\s*\{([^}]+)\}\s*from\s*['"](node:[a-z_]+)['"]/g;
+  let m;
+  let checkedImports = 0;
+  while ((m = importRe.exec(scriptSrc)) !== null) {
+    const modName = m[2];
+    const modObj = await import(modName);
+    for (const part of m[1].split(',')) {
+      const name = part.trim().split(/\s+as\s+/)[0].trim();
+      if (!name) continue;
+      assert.ok(name in modObj, `Import named symbol "${name}" does not exist on ${modName}`);
+      checkedImports++;
+    }
+  }
+  assert.ok(checkedImports > 10, 'expected to check at least 10 builtin imports, got ' + checkedImports);
+  console.log('Builtin import symbols verified on build-android-embedded.mjs: ' + checkedImports);
+}
+
   console.log('ANDROID STAGE UTILS TEST PASS (all checks)');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
