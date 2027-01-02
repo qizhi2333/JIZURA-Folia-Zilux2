@@ -6,7 +6,12 @@ import { existsSync, mkdirSync, cpSync, symlinkSync, writeFileSync } from 'node:
 import { join, resolve } from 'node:path';
 
 export function isAsciiPath(p) {
-  return /^[\x20-\x7e]+$/.test(String(p || ''));
+  const s = String(p || '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 32 || c > 126) return false;
+  }
+  return s.length > 0;
 }
 
 export function isSdkUsable(dir) {
@@ -58,8 +63,8 @@ export function prepareAsciiStageProject({ androidDir, repoNodeModules, stageRoo
     filter: (s) => {
       const rel = resolve(s).slice(baseResolved.length).replace(/^[/\\]+/, '');
       if (!rel) return true;
-      const top = rel.split(/[/\\]/)[0];
-      return top !== 'build' && top !== '.gradle' && top !== '.cxx';
+      const segs = rel.split(/[/\\]/);
+      return !segs.some((seg) => seg === 'build' || seg === '.gradle' || seg === '.cxx');
     },
   });
   const nmLink = join(stageRoot, 'node_modules');

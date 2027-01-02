@@ -10,7 +10,7 @@ import {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jz-android-stage-test-'));
 try {
   assert.equal(isAsciiPath('C:\\temp\\build'), true);
-  assert.equal(isAsciiPath('E:\\nonascii\\JIZURA'), false);
+  assert.equal(isAsciiPath('E:\\' + String.fromCharCode(0x9879, 0x76ee) + '\\JIZURA'), false);
 
   const badSdk = path.join(tmp, 'bad-sdk');
   fs.mkdirSync(path.join(badSdk, 'platforms', 'android-34'), { recursive: true });
