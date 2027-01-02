@@ -7,7 +7,7 @@
  *   ② 移动壳依赖（npm install --ignore-scripts，走 .npmrc 的 npmmirror）
  *   ③ 构建 Web 产物（vite build → mobile/dist，供 cap sync 搬运）
  *   ④ npx cap add android（首次；先把交付的覆盖模板暂存，避免 cap 误判「已存在」）
- *   ⑤ 覆盖 android/ 模板（variables.gradle / AndroidManifest.xml / file_paths.xml）
+ *   ⑤ 覆盖 android/ 模板（variables.gradle / AndroidManifest.xml / 本地插件 / app/build.gradle）
  *   ⑥ 把 gradle wrapper 的 distributionUrl 指向腾讯镜像（services.gradle.org 实测 502）
  *   ⑦ npx cap sync android
  *   ⑧ gradlew assembleDebug → 打印 APK 绝对路径
@@ -22,7 +22,8 @@
  *   node scripts/setup-android.mjs --skip-build   # 只到 cap sync，不跑 gradlew
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   ENV_ROOT,
@@ -50,12 +51,21 @@ const OVERRIDES = [
   'variables.gradle',
   'app/src/main/AndroidManifest.xml',
   'app/src/main/res/xml/file_paths.xml',
-  // ★ 本地原生插件：cap add 只会生成默认的 MainActivity（空壳），
-  //   下面两个文件承载「相册 / 自选位置」两个真实保存落点（JizuraSaver 插件），
-  //   不进本清单的话，下次 `cap add android` 会把它们冲掉、保存链又回退到失效的兜底。
+  'app/build.gradle',
+  // ★ 本地原生插件与入口：cap add 只会生成默认的 MainActivity（空壳），
+  //   不进本清单的话，cap add 后 JizuraSaver / JizuraAsr 插件注册与实现会丢失。
   'app/src/main/java/com/jizura/app/MainActivity.java',
   'app/src/main/java/com/jizura/app/JizuraSaverPlugin.java',
+  'app/src/main/java/com/jizura/app/JizuraAsrPlugin.java',
+  'app/src/main/java/com/jizura/app/ModelPackageInstaller.java',
   'README.md',
+];
+
+/** `rmSync(ANDROID_DIR)` 全量重建工程时会被删掉、必须在 cap add 后恢复的原生库与插件目录。 */
+const PRESERVE_ON_REGEN = [
+  'app/libs',                                  // lib-sherpa-onnx.aar（原生 ASR Java/JNI 封装）
+  'app/src/main/jniLibs',                      // libonnxruntime.so 等推理运行时动态库
+  'app/src/main/java/com/jizura/app',           // 已写的本地插件源码兜底
 ];
 
 /** 期望的 APK 产物路径（debug 可安装包）。 */
@@ -113,11 +123,38 @@ async function capAdd(env) {
   if (androidGenerated()) {
     log(`  ${C.dim('android/ 已是生成的工程，跳过 cap add')}`);
   } else {
-    // cap add 要求目标目录不存在（残留会让它直接拒绝）
-    if (existsSync(ANDROID_DIR)) rmSync(ANDROID_DIR, { recursive: true, force: true });
-    await run(NPX, ['cap', 'add', 'android'], { cwd: MOBILE_DIR, env, shell: IS_WIN });
+    // cap add 要求目标目录不存在。删除整个 mobile/android 前，先把已提交/已放置的 AAR、
+    // jniLibs/.so 和本地插件源码备份到系统临时目录，cap add 成功后立即恢复，
+    // 避免全新生成工程时原生 ASR 运行库被一并删掉。
+    const backupRoot = mkdtempSync(join(tmpdir(), 'jizura-android-regen-'));
+    const saved = [];
+    try {
+      for (const rel of PRESERVE_ON_REGEN) {
+        const src = join(ANDROID_DIR, rel);
+        if (!existsSync(src)) continue;
+        const dst = join(backupRoot, rel);
+        mkdirSync(dirname(dst), { recursive: true });
+        cpSync(src, dst, { recursive: true, force: true });
+        saved.push(rel);
+      }
+      if (existsSync(ANDROID_DIR)) rmSync(ANDROID_DIR, { recursive: true, force: true });
+      await run(NPX, ['cap', 'add', 'android'], { cwd: MOBILE_DIR, env, shell: IS_WIN });
+      // 1) 先恢复备份的库与源码；2) applyOverrides() 再用模板里的权威版本覆盖 Java/gradle。
+      for (const rel of saved) {
+        cpSync(join(backupRoot, rel), join(ANDROID_DIR, rel), { recursive: true, force: true });
+      }
+      if (saved.length) {
+        log(`  ${C.green('✓')} 已恢复重建前的原生库与插件目录：${saved.join(', ')}`);
+      }
+    } finally {
+      rmSync(backupRoot, { recursive: true, force: true });
+    }
   }
   applyOverrides();
+  const aarPath = join(ANDROID_DIR, 'app', 'libs', 'lib-sherpa-onnx.aar');
+  if (!existsSync(aarPath)) {
+    log(`  ${C.yellow('!')} 未找到 ${aarPath}，原生 ASR 编译需要 lib-sherpa-onnx.aar`);
+  }
 }
 
 /** 把 gradle wrapper 的 distributionUrl 指向腾讯镜像，并注入依赖仓库镜像。 */

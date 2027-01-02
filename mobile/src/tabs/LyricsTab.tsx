@@ -19,12 +19,18 @@ import { TapPanel } from '../features/TapPanel';
 import { useI18n } from '../i18n';
 
 interface AsrPlugin {
-  ensureModel(): Promise<{ ok: boolean; dir?: string; bytes?: number; error?: string }>;
+  ensureModel(): Promise<{ ok: boolean; installed?: boolean; dir?: string; bytes?: number; modelBytes?: number; tokensBytes?: number; error?: string }>;
   pickAudio(): Promise<{ ok: boolean; uri?: string; name?: string; cancelled?: boolean; error?: string }>;
   transcribe(options: { uri: string; language: string }): Promise<{
     ok: boolean; error?: string; language?: string; segments?: unknown[];
     srt?: string; lrc?: string; duration?: number;
   }>;
+  modelStatus(): Promise<{
+    ok: boolean; installed?: boolean; modelBytes?: number; tokensBytes?: number; freeBytes?: number; error?: string;
+  }>;
+  importModelZip(options?: { uri?: string }): Promise<{ ok: boolean; bytes?: number; message?: string; cancelled?: boolean; error?: string }>;
+  importModelDir(options?: { uri?: string }): Promise<{ ok: boolean; bytes?: number; message?: string; cancelled?: boolean; error?: string }>;
+  deleteModel(): Promise<{ ok: boolean; error?: string }>;
   addListener(
     eventName: 'asrProgress',
     listener: (data: { percent: number; stage: string }) => void,
@@ -48,8 +54,91 @@ export default function LyricsTab() {
   const [asrLang, setAsrLang] = useState('zh');
   const [asrProgress, setAsrProgress] = useState(0);
   const [asrStage, setAsrStage] = useState('');
+  const [modelAvailable, setModelAvailable] = useState(false);
+  const [modelInstalled, setModelInstalled] = useState<boolean | null>(null);
+  const [modelBytes, setModelBytes] = useState(0);
   const audioFileRef = useRef<HTMLInputElement | null>(null);
   const lrcFileRef = useRef<HTMLInputElement | null>(null);
+  const importBusyRef = useRef(false);
+
+  const refreshModelStatus = useCallback(async (): Promise<boolean> => {
+    if (!Capacitor.isNativePlatform()) {
+      setModelAvailable(false);
+      return false;
+    }
+    try {
+      const st = await JizuraAsr.modelStatus();
+      if (st && st.ok) {
+        setModelAvailable(true);
+        setModelInstalled(!!st.installed);
+        setModelBytes(Number(st.modelBytes) || 0);
+        return !!st.installed;
+      }
+    } catch {
+      // 插件未注册或旧版本无该方法时不显示管理行，避免 web 预览报错
+    }
+    setModelAvailable(false);
+    return false;
+  }, []);
+
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) void refreshModelStatus();
+  }, [refreshModelStatus]);
+
+  /** 在 asrBusy 期间复用同一进度监听执行导入动作 */
+  const runModelImport = useCallback(async (
+    action: () => Promise<{ ok: boolean; bytes?: number; message?: string; cancelled?: boolean; error?: string }>,
+    label: string,
+  ): Promise<boolean> => {
+    if (importBusyRef.current) return false;
+    importBusyRef.current = true;
+    setAsrBusy(true);
+    setAsrProgress(1);
+    setAsrStage(label);
+    let progressListener: PluginListenerHandle | null = null;
+    try {
+      progressListener = await JizuraAsr.addListener('asrProgress', (d) => {
+        setAsrProgress(Math.max(0, Math.min(100, Number(d.percent) || 0)));
+        setAsrStage(String(d.stage || '导入模型...'));
+      });
+      const r = await action();
+      if (r.cancelled) return false;
+      if (!r.ok) throw new Error(r.error || '模型导入失败');
+      setAsrProgress(100);
+      setAsrStage('模型安装完成');
+      await refreshModelStatus();
+      getApp()?.view.onToast(r.message || '语音模型导入成功');
+      return true;
+    } catch (e) {
+      getApp()?.view.onToast('导入失败：' + (e instanceof Error ? e.message : String(e)));
+      return false;
+    } finally {
+      if (progressListener) await progressListener.remove();
+      importBusyRef.current = false;
+      setAsrBusy(false);
+    }
+  }, [refreshModelStatus]);
+
+  const handleImportZip = useCallback((): Promise<boolean> => (
+    runModelImport(() => JizuraAsr.importModelZip(), '导入模型...')
+  ), [runModelImport]);
+
+  const handleImportDir = useCallback((): Promise<boolean> => (
+    runModelImport(() => JizuraAsr.importModelDir(), '导入模型文件夹...')
+  ), [runModelImport]);
+
+  const handleDeleteModel = async (): Promise<void> => {
+    if (asrBusy || importBusyRef.current) return;
+    if (!window.confirm('确定删除已安装的语音识别模型吗？删除后再次识别前需要重新导入模型包。')) return;
+    try {
+      const r = await JizuraAsr.deleteModel();
+      if (!r.ok) throw new Error(r.error || '删除失败');
+      await refreshModelStatus();
+      getApp()?.view.onToast('语音模型已删除');
+    } catch (e) {
+      getApp()?.view.onToast('删除失败：' + (e instanceof Error ? e.message : String(e)));
+    }
+  };
 
   /* 初始化 / 项目替换 / 程序性改写 → 回写受控 textarea */
   useEffect(() => {
@@ -128,7 +217,26 @@ export default function LyricsTab() {
         setAsrStage(String(d.stage || '处理中'));
       });
       const st = await JizuraAsr.ensureModel();
-      if (!st.ok) throw new Error(st.error || '语音模型未就绪');
+      if (!st.ok) {
+        setModelInstalled(false);
+        setModelAvailable(true);
+        // 先结束当前忙碌态与进度监听，再弹导入确认，避免弹窗期间 asrProgress 竞争
+        if (progressListener) {
+          await progressListener.remove();
+          progressListener = null;
+        }
+        setAsrBusy(false);
+        setAsrProgress(0);
+        setAsrStage('');
+        const goImport = window.confirm(
+          '尚未安装语音识别模型（安装包不附带模型）。\n\n点击「确定」立即选择下载好的模型包 (.zip) 导入；点击「取消」稍后再导入。',
+        );
+        if (goImport) {
+          const imported = await handleImportZip();
+          if (imported) getApp()?.view.onToast('模型已安装，请再次点击「语音识别字幕」开始识别');
+        }
+        return;
+      }
       /* ★ 必须由原生 SAF 选择器返回 content:// URI。
          Android WebView 的 <input type=file> 只有 blob: URL，
          MediaExtractor 不支持它，会直接报 Failed to instantiate extractor。 */
@@ -212,6 +320,30 @@ export default function LyricsTab() {
             {t('lyrics.clearLyrics')}
           </button>
         </div>
+        {modelAvailable ? (
+          <div className="jz-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <span className="jz-row__label">
+              <span>
+                {modelInstalled
+                  ? `模型已就绪（约 ${(modelBytes / (1024 * 1024)).toFixed(0)} MB）`
+                  : '未安装模型（安装包不含模型）'}
+              </span>
+            </span>
+            <div className="jz-sheet-actions" style={{ margin: 0, flexWrap: 'wrap' }}>
+              <button type="button" className="jz-chip jz-chip--sm" disabled={asrBusy} onClick={() => void handleImportZip()}>
+                📦 导入模型包
+              </button>
+              <button type="button" className="jz-chip jz-chip--sm" disabled={asrBusy} onClick={() => void handleImportDir()}>
+                📂 导入文件夹
+              </button>
+              {modelInstalled ? (
+                <button type="button" className="jz-chip jz-chip--sm jz-chip--danger" disabled={asrBusy} onClick={() => void handleDeleteModel()}>
+                  🗑 删除模型
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
         <div className="jz-row">
           <span className="jz-row__label"><span>识别语言</span></span>
           <Segmented<string>
