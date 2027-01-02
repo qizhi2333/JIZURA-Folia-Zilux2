@@ -94,6 +94,7 @@ const api = {
     lyrics: (payload) => ipcRenderer.invoke('music:lyrics', payload || {}),
     audio: (payload) => ipcRenderer.invoke('music:audio', payload || {}),
     cancel: (payload) => ipcRenderer.invoke('music:cancel', payload || {}),
+    cancelAudioDownload: () => ipcRenderer.send('music:cancel-audio-download'),
     fetchAudio: (payload) => ipcRenderer.invoke('music:fetch-audio', payload || {})
   },
 

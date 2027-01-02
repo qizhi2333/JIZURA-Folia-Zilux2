@@ -35,7 +35,7 @@ try {
     }
   }
 } catch (e) { /* 忽略：找不到 vendor 时回退默认解析 */ }
-const { app, ipcMain, safeStorage, net } = require('electron');
+const { app, ipcMain, safeStorage } = require('electron');
 const { createSessionStore } = require('./music/store.cjs');
 const { createMusicService, registerIpc } = require('./music/index.cjs');
 
@@ -64,86 +64,173 @@ function getService() {
   return service;
 }
 
-/**
- * 在主进程注册 music:* IPC。幂等；重复调用不会重复注册。
- * 应在 app.whenReady() 之后调用（或至少 app ready 后首次有 IPC 调用）。
+/*
+ * 音频代下安全说明：
+ *  - 统一走 download-guard.cjs 的 fetchAudioSafely（Node http/https 流式）：
+ *    逐跳 URL/DNS 私网拦截、IP 固定连接、强制 TLS 证书校验、80MB 上限、30s 超时、AbortSignal 取消。
+ *  - 不再使用忽略证书的 nodeHttpsGet 回退，也不在 TLS 失败时静默降级为明文 http（防 SSL stripping）。
+ *  - 取消通道独立于 music:cancel（后者由 music/index.cjs 的 registerIpc 注册给 loginCancel）：
+ *      1) ipcMain.on('music:cancel-audio-download') 独立通道；
+ *      2) registerIpc 的可选 hooks.onCancel 钩子在收到 music:cancel 时同步中止该渲染层的音频下载；
+ *      3) webContents 'destroyed' 与 app 'before-quit' 时中止活动下载。
  */
-const https = require('node:https');
-const httpLib = require('node:http');
-function nodeHttpsGet(url, referer, depth) {
-  return new Promise((resolve, reject) => {
-    if (depth > 5) return reject(new Error('重定向次数过多'));
-    let u;
-    try { u = new URL(url); } catch (e) { return reject(new Error('无效地址')); }
-    const mod = u.protocol === 'http:' ? httpLib : https;
-    const req = mod.get(u, {
-      rejectUnauthorized: false,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-        'Referer': referer || 'https://www.kugou.com/',
-        'Accept': '*/*',
-      },
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        const next = new URL(res.headers.location, u).toString();
-        nodeHttpsGet(next, referer, depth + 1).then(resolve, reject);
-        return;
-      }
-      if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode)); return; }
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve(Buffer.concat(chunks)));
-      res.on('error', reject);
-    });
-    req.on('error', reject);
-    req.setTimeout(30000, () => { req.destroy(new Error('下载超时')); });
+const { fetchAudioSafely, DEFAULT_MAX_BYTES } = require('./music/download-guard.cjs');
+
+const activeDownloads = new Map(); // webContentsId(string|number) -> Set<AbortController>
+const allActiveControllers = new Set();
+const watchedWebContents = new Set();
+let audioCancelIpcBound = false;
+
+const DEFAULT_AUDIO_ALLOW_HTTP_HOSTS = [
+  'music.126.net', 'music.163.com', '126.net',
+  'qq.com', 'gtimg.cn',
+  'kugou.com', 'kugou.net',
+  'douyin.com', 'douyinvod.com', 'snssdk.com', 'ixigua.com',
+];
+
+function refererForProvider(provider) {
+  return provider === 'kugou' ? 'https://www.kugou.com/'
+    : provider === 'qq' ? 'https://y.qq.com/'
+    : provider === 'qishui' ? 'https://www.douyin.com/'
+    : 'https://music.163.com/';
+}
+
+function senderKey(wc) {
+  if (typeof wc === 'string' || typeof wc === 'number') return String(wc);
+  return wc && wc.id !== undefined && wc.id !== null ? String(wc.id) : '__default__';
+}
+
+function trackDownload(wc, controller) {
+  const key = senderKey(wc);
+  let set = activeDownloads.get(key);
+  if (!set) { set = new Set(); activeDownloads.set(key, set); }
+  set.add(controller);
+  allActiveControllers.add(controller);
+  if (wc && typeof wc.on === 'function' && !watchedWebContents.has(wc)) {
+    watchedWebContents.add(wc);
+    try {
+      wc.on('destroyed', function () {
+        cancelDownloadsForSender(wc);
+        watchedWebContents.delete(wc);
+      });
+    } catch (e) { /* 非标准 webContents（如测试桩）忽略 */ }
+  }
+}
+
+function untrackDownload(wc, controller) {
+  const key = senderKey(wc);
+  const set = activeDownloads.get(key);
+  if (set) {
+    set.delete(controller);
+    if (!set.size) activeDownloads.delete(key);
+  }
+  allActiveControllers.delete(controller);
+}
+
+function cancelDownloadsForSender(sender) {
+  const key = senderKey(sender);
+  const set = activeDownloads.get(key);
+  if (!set) return 0;
+  let count = 0;
+  for (const controller of Array.from(set)) {
+    try { controller.abort(); count += 1; } catch (e) {}
+  }
+  activeDownloads.delete(key);
+  return count;
+}
+
+function cancelAllDownloads() {
+  let count = 0;
+  for (const controller of Array.from(allActiveControllers)) {
+    try { controller.abort(); count += 1; } catch (e) {}
+  }
+  allActiveControllers.clear();
+  activeDownloads.clear();
+  return count;
+}
+
+/**
+ * 下载音频字节（纯逻辑，可直接注入 fetchImpl / lookup 在纯 Node 下测试）。
+ * 返回统一为 { ok, data?, contentType?, code?, error? }，其中 data 为 Buffer。
+ */
+async function downloadAudioBuffer(url, options) {
+  const opts = options || {};
+  const referer = opts.referer || refererForProvider(opts.provider || '');
+  const allowHttpHosts = Array.isArray(opts.allowHttpHosts) ? opts.allowHttpHosts : DEFAULT_AUDIO_ALLOW_HTTP_HOSTS;
+  const res = await fetchAudioSafely(url, {
+    referer,
+    maxBytes: opts.maxBytes || DEFAULT_MAX_BYTES,
+    timeoutMs: opts.timeoutMs,
+    maxRedirects: opts.maxRedirects,
+    allowHttpHosts,
+    lookup: opts.lookup,
+    transport: opts.transport,
+    signal: opts.signal,
+    // insecureTls 不暴露给 IPC payload，绝不开启证书忽略
   });
+  if (!res || !res.ok) {
+    return { ok: false, error: (res && res.error) || '音频下载失败', code: (res && res.code) || 'download-failed' };
+  }
+  return { ok: true, data: res.data, contentType: res.contentType || '' };
+}
+
+function bindAudioCancelIpc() {
+  if (audioCancelIpcBound || typeof ipcMain.on !== 'function') return;
+  audioCancelIpcBound = true;
+  ipcMain.on('music:cancel-audio-download', function (evt) {
+    cancelDownloadsForSender(evt && evt.sender);
+  });
+}
+
+function createFetchAudioHandler(options) {
+  const downloadImpl = options && typeof options.downloadImpl === 'function'
+    ? options.downloadImpl : downloadAudioBuffer;
+  return async function handleFetchAudio(evt, payload) {
+    const url = payload && typeof payload.url === 'string' ? payload.url : '';
+    const provider = payload && payload.provider ? String(payload.provider) : '';
+    const sender = evt && evt.sender;
+    const controller = new AbortController();
+    trackDownload(sender, controller);
+    try {
+      const result = await downloadImpl(url, {
+        provider,
+        signal: controller.signal,
+        maxBytes: options && options.maxBytes,
+        timeoutMs: options && options.timeoutMs,
+        lookup: options && options.lookup,
+        transport: options && options.transport,
+        allowHttpHosts: options && options.allowHttpHosts,
+      });
+      if (!result.ok) {
+        return { ok: false, error: result.error, code: result.code };
+      }
+      return { ok: true, data: new Uint8Array(result.data), contentType: result.contentType || '' };
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    } finally {
+      untrackDownload(sender, controller);
+    }
+  };
 }
 
 function register() {
   if (registered) return service;
   registered = true;
-  registerIpc(getService(), ipcMain, console);
+  registerIpc(getService(), ipcMain, console, {
+    onCancel: function (_payload, evt) {
+      if (evt && evt.sender) cancelDownloadsForSender(evt.sender);
+      else cancelAllDownloads();
+    },
+  });
   /* 渲染进程不能直接 fetch 平台 CDN（CORS/Referer 限制）：主进程代下音频并返回字节 */
   try {
     ipcMain.removeHandler('music:fetch-audio');
   } catch (e) {}
-  ipcMain.handle('music:fetch-audio', async (_evt, payload) => {
-    const url = payload && typeof payload.url === 'string' ? payload.url : '';
-    const provider = payload && payload.provider ? String(payload.provider) : '';
-    const referer = provider === 'kugou' ? 'https://www.kugou.com/'
-      : provider === 'qq' ? 'https://y.qq.com/'
-      : provider === 'qishui' ? 'https://www.douyin.com/'
-      : 'https://music.163.com/';
-    if (!/^https?:\/\//i.test(url)) return { ok: false, error: '无效的音频地址' };
-    try {
-      const resp = await net.fetch(url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-          'Referer': referer,
-          'Accept': '*/*',
-        },
-      });
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      const ab = await resp.arrayBuffer();
-      if (!ab || !ab.byteLength) throw new Error('音频内容为空');
-      return { ok: true, data: new Uint8Array(ab), contentType: resp.headers.get('content-type') || '' };
-    } catch (e) {
-      /* 部分平台 CDN（酷狗）证书域名不匹配，Electron net.fetch 会报 ERR_CERT_COMMON_NAME_INVALID。
-         回退到 Node https（忽略证书校验 + 跟随重定向）。 */
-      try {
-        const fallback = await nodeHttpsGet(url, referer, 0);
-        if (!fallback || !fallback.length) return { ok: false, error: (e && e.message) || String(e) };
-        return { ok: true, data: new Uint8Array(fallback), contentType: '' };
-      } catch (e2) {
-        return { ok: false, error: ((e && e.message) || String(e)) + ' / ' + ((e2 && e2.message) || String(e2)) };
-      }
-    }
-  });
+  bindAudioCancelIpc();
+  ipcMain.handle('music:fetch-audio', createFetchAudioHandler());
   try {
     app.on('before-quit', function () {
+      try { cancelAllDownloads(); } catch (e) {}
       try { if (service) service.dispose(); } catch (e) {}
     });
   } catch (e) { /* 非 Electron 环境忽略 */ }
@@ -156,4 +243,10 @@ module.exports = {
   // 供测试/高级调用：创建独立实例（不注册 IPC）
   createMusicService,
   createSessionStore,
+  cancelDownloadsForSender,
+  cancelAllDownloads,
+  downloadAudioBuffer,
+  fetchAudioForTest: downloadAudioBuffer,
+  createFetchAudioHandler,
+  _activeDownloads: activeDownloads,
 };

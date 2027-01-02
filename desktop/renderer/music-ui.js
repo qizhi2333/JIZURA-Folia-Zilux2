@@ -21,7 +21,7 @@
     artist: '', title: '', query: '',
     searching: false, candidates: [], selected: -1,
     lyrics: null, lyricsSong: null,
-    importing: false, login: null, pollTimer: 0, error: '', notice: ''
+    importing: false, importToken: 0, login: null, pollTimer: 0, error: '', notice: ''
   };
   var modal = null;
   function bridge() { return global.jzNative && global.jzNative.music; }
@@ -80,10 +80,26 @@
       var act = b.dataset.musAct;
       if (act === 'login') startLogin();
       else if (act === 'logout') doLogout();
-      else if (act === 'close-login') { stopLoginPoll(); var lp = $('ntMusLogin'); if (lp) { lp.hidden = true; lp.innerHTML = ''; } }
+      else if (act === 'close-login') { stopLoginPoll(); cancelMusicSideEffects(); var lp = $('ntMusLogin'); if (lp) { lp.hidden = true; lp.innerHTML = ''; } }
     });
   }
-  function closeModal() { stopLoginPoll(); if (modal) modal.style.display = 'none'; }
+  function cancelMusicSideEffects() {
+    var b = bridge();
+    if (!b) return;
+    try { if (typeof b.cancelAudioDownload === 'function') b.cancelAudioDownload(); } catch (e) {}
+    try { if (typeof b.cancel === 'function') b.cancel({ provider: S.provider }); } catch (e) {}
+  }
+  function closeModal() {
+    stopLoginPoll();
+    cancelMusicSideEffects();
+    if (S.importing) {
+      S.importToken = (S.importToken || 0) + 1;
+      S.importing = false;
+      if ($('ntMusImport')) $('ntMusImport').disabled = true;
+      if ($('ntMusHint')) $('ntMusHint').textContent = '已取消导入';
+    }
+    if (modal) modal.style.display = 'none';
+  }
   function openModal() {
     var m = ensureModal(); m.style.display = 'flex';
     if (!bridge()) { $('ntMusStatus').textContent = '当前环境没有音乐平台桥（仅内置桌面版可用）'; return; }
@@ -307,6 +323,7 @@
   function doImport() {
     if (S.importing) return;
     var c = S.candidates[S.selected]; if (!c) return;
+    var importToken = (S.importToken || 0) + 1; S.importToken = importToken;
     S.importing = true; $('ntMusImport').disabled = true;
     var hint = $('ntMusHint'); hint.innerHTML = '<span class="nt-spinner"></span> 正在获取音频地址并导入…';
     window.__ntLastImport = { at: Date.now(), title: c.title, provider: S.provider, stage: 'start' };
@@ -315,10 +332,12 @@
     var NTns = NT();
     var audioClip = null, previewInfo = null, importedAudio = false, reason = '';
     bridge().audio({ provider: S.provider, song: c }).then(function (ar) {
+      if (importToken !== S.importToken) return { clipStart: 0, srcDur: 0, audioStart: 0, cancelled: true, noAudio: true };
       if (window.__ntLastImport) { window.__ntLastImport.stage = 'audio-resp'; window.__ntLastImport.audioOk = !!(ar && ar.ok); if (ar && !ar.ok) window.__ntLastImport.audioErr = String((ar && ar.error) || '').slice(0, 200); }
       if (ar && ar.ok && ar.url) {
         if (ar.preview && (ar.preview.startMs != null || ar.preview.start != null)) previewInfo = ar.preview;
         return fetchAudioBuffer(ar.url, S.provider).then(function (buf) {
+          if (importToken !== S.importToken) throw new Error('已取消');
           if (window.__ntLastImport) { window.__ntLastImport.stage = 'fetched'; window.__ntLastImport.bytes = buf && buf.byteLength || 0; }
           return decodeBuffer(buf).then(function (decoded) {
             // 用 analyzeAudio 风格分析（需要 File/Blob）
@@ -371,12 +390,17 @@
               return { clipStart: ps, srcDur: srcDur, clipDur: clipDur, audioStart: startAt, hasAudio: true };
             });
           });
-        }).catch(function (e) { reason = '音频解码/下载失败：' + (e && e.message || e); return { clipStart: 0, srcDur: 0, audioStart: 0, failed: true }; });
+        }).catch(function (e) { reason = '音频解码/下载失败：' + (e && e.message || e); return { clipStart: 0, srcDur: 0, audioStart: 0, failed: true, cancelled: /已取消/.test(String(e && e.message || e)) }; });
       } else {
         reason = (ar && ar.error) || '平台未返回可播放音频地址';
         return { clipStart: 0, srcDur: 0, audioStart: 0, noAudio: true };
       }
     }).catch(function (e) { reason = e && e.message || String(e); return { clipStart: 0, srcDur: 0, audioStart: 0, noAudio: true }; }).then(function (info) {
+      if (importToken !== S.importToken || (info && info.cancelled)) {
+        S.importing = false;
+        if ($('ntMusImport')) $('ntMusImport').disabled = false;
+        return null;
+      }
       // 歌词：使用已获取或立即获取
       var pLy = S.lyrics && S.lyricsSong === c ? Promise.resolve(S.lyrics) : bridge().lyrics({ provider: S.provider, song: c }).catch(function (e) { return { ok: false, error: e && e.message }; });
       return pLy.then(function (lr) {
@@ -462,12 +486,14 @@
         } else toast('仅导入歌词 ' + lines.length + ' 行：' + (reason || '无可用音频'));
       });
     }).catch(function (e) {
+      if (importToken !== S.importToken) return;
       S.importing = false; $('ntMusImport').disabled = false; if (hint) hint.textContent = '导入失败：' + (e && e.message || e);
     });
   }
   function state_setTimeline(app, d) { app.actions.ntSetDoc(d, { autosave: true }); }
   function fetchAudioBuffer(url, provider) {
-    /* 平台 CDN 有 CORS/Referer 限制：优先走主进程代下（music:fetch-audio），失败再退回渲染层 fetch */
+    /* 平台 CDN 有 CORS/Referer 限制：桌面端统一走主进程安全代下（music:fetch-audio）。
+       主进程失败/取消/安全拦截时绝不回退渲染层 fetch，避免绕过 SSRF、大小上限与取消控制。 */
     var br = bridge();
     if (br && typeof br.fetchAudio === 'function') {
       return br.fetchAudio({ url: url, provider: provider || S.provider }).then(function (r) {
@@ -476,8 +502,6 @@
         if (u instanceof ArrayBuffer) return u;
         if (u.buffer) return u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength);
         return new Uint8Array(u).buffer;
-      }).catch(function (e) {
-        return fetch(url, { credentials: 'omit' }).then(function (r2) { if (!r2.ok) throw new Error('HTTP ' + r2.status); return r2.arrayBuffer(); }).catch(function () { throw e; });
       });
     }
     return fetch(url, { credentials: 'omit' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); });

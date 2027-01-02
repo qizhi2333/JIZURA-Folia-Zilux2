@@ -427,11 +427,12 @@ function guard(name, fn) {
  * channel 名称遵循用户要求：music:status、music:login-start、music:login-poll、music:logout、
  * music:search、music:lyrics、music:audio、music:cancel。
  */
-function registerIpc(music, ipcMain, logger) {
+function registerIpc(music, ipcMain, logger, hooks) {
+  const onCancel = hooks && typeof hooks.onCancel === 'function' ? hooks.onCancel : null;
   function wrap(fn) {
     return async function (_evt, payload) {
       try {
-        return await fn(payload === undefined ? {} : payload);
+        return await fn(payload === undefined ? {} : payload, _evt);
       } catch (e) {
         const code = e && e.code ? String(e.code) : undefined;
         return { ok: false, error: logic.redact((e && e.message) || String(e)), ...(code ? { code } : {}) };
@@ -445,7 +446,10 @@ function registerIpc(music, ipcMain, logger) {
   ipcMain.handle('music:search', wrap(function (p) { return music.search(p); }));
   ipcMain.handle('music:lyrics', wrap(function (p) { return music.lyrics(p); }));
   ipcMain.handle('music:audio', wrap(function (p) { return music.audio(p); }));
-  ipcMain.handle('music:cancel', wrap(function (p) { return music.loginCancel(p); }));
+  ipcMain.handle('music:cancel', wrap(function (p, evt) {
+    if (onCancel) { try { onCancel(p, evt); } catch (e) {} }
+    return music.loginCancel(p);
+  }));
 }
 
 module.exports = {

@@ -3,6 +3,59 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, ipcMain, BrowserWindow, shell, net } = require('electron');
+const { fetchReleaseNotes, DEFAULT_REPO_WEB_URL, DEFAULT_TOTAL_TIMEOUT_MS } = require('./release-notes-parser.cjs');
+
+const RELEASE_NOTES_TTL_MS = 10 * 60 * 1000;
+let releaseNotesCache = { at: 0, releases: [] };
+
+function getReleaseNotesCacheFile() {
+  try { return path.join(app.getPath('userData'), 'release-notes-cache.json'); } catch (e) { return null; }
+}
+
+async function loadDiskReleaseNotesCache() {
+  const file = getReleaseNotesCacheFile();
+  if (!file) return null;
+  try {
+    if (!fs.existsSync(file)) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (parsed && Array.isArray(parsed.releases) && parsed.releases.length) {
+      return { at: Number(parsed.at) || 0, releases: parsed.releases };
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function saveDiskReleaseNotesCache(releases, at) {
+  const file = getReleaseNotesCacheFile();
+  if (!file) return;
+  try {
+    fs.writeFileSync(file, JSON.stringify({ at: at || Date.now(), releases }, null, 2), 'utf8');
+  } catch (e) {}
+}
+
+function createNetFetchText() {
+  return async function (url, reqOpts) {
+    const opts = reqOpts || {};
+    const headers = opts.headers || { 'User-Agent': 'JIZURA-Desktop', 'Accept': '*/*' };
+    const budget = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : DEFAULT_TOTAL_TIMEOUT_MS;
+    let timer = null;
+    const controller = new AbortController();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else if (typeof opts.signal.addEventListener === 'function') {
+        opts.signal.addEventListener('abort', function () { controller.abort(); }, { once: true });
+      }
+    }
+    timer = setTimeout(function () { controller.abort(); }, Math.max(500, budget));
+    try {
+      const resp = await net.fetch(url, { headers, signal: controller.signal, redirect: 'follow' });
+      if (!resp || !resp.ok) return { status: resp ? resp.status : 0, text: '' };
+      return { status: resp.status, text: await resp.text() };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+}
 
 let cfgFile = null;
 function getCfgFile() {
@@ -124,18 +177,16 @@ function bindIpc() {
   });
   ipcMain.handle('updater:release-notes-list', async () => {
     try {
-      const resp = await net.fetch('https://api.github.com/repos/qizhi2333/JIZURA-Folia-Zilux2/releases?per_page=30', {
-        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'JIZURA-Desktop' }
+      return await fetchReleaseNotes({
+        fetchText: createNetFetchText(),
+        cache: releaseNotesCache,
+        now: function () { return Date.now(); },
+        repoWebUrl: DEFAULT_REPO_WEB_URL,
+        cacheTtlMs: RELEASE_NOTES_TTL_MS,
+        totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
+        loadDiskCache: loadDiskReleaseNotesCache,
+        saveDiskCache: saveDiskReleaseNotesCache,
       });
-      if (!resp || !resp.ok) return { ok: false, releases: [] };
-      const arr = await resp.json();
-      if (!Array.isArray(arr)) return { ok: false, releases: [] };
-      return {
-        ok: true,
-        releases: arr.filter(function (r) { return r && r.tag_name && !r.draft && !r.prerelease; }).map(function (r) {
-          return { tag: String(r.tag_name).replace(/^v/i, ''), name: String(r.name || r.tag_name), body: String(r.body || ''), url: String(r.html_url || '') };
-        })
-      };
     } catch (e) {
       return { ok: false, releases: [] };
     }
