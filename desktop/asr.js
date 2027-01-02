@@ -25,6 +25,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { app, ipcMain, dialog, shell, BrowserWindow } = require('electron');
+const { installModelZip, installModelFolder } = require('./model-package');
 
 const LANGS = {
   auto: { whisper: 'auto', label: '自动' },
@@ -87,43 +88,99 @@ function writeCustomModelDir(dir) {
   if (!f) return false;
   try { fs.writeFileSync(f, JSON.stringify({ dir: dir ? path.resolve(dir) : '' }, null, 2), 'utf8'); return true; } catch (e) { return false; }
 }
-/* 模型根目录（可外置）：优先手动指定目录 → 默认 %APPDATA%/JIZURA/asr-models → 旧版随包模型目录 */
+/*
+ * 模型根目录（模型一律外置，安装包不捆绑 ONNX 模型权重）：
+ *   1. 用户在 asr-model-dir.json 指定的自定义目录
+ *   2. 默认外部目录 %APPDATA%\JIZURA\asr-models（userData/asr-models）
+ *   3. 显式环境变量 JIZURA_MODEL_DIR（开发/测试覆盖；开发态可指向仓库的 .build-tools/asr）
+ *      （若未设 JIZURA_MODEL_DIR，显式指定的 JIZURA_ASR_DIR 作为开发态模型目录兜底，
+ *        方便开发者在同一目录存放运行组件与模型；生产环境两者都不设。）
+ * 注意：process.resourcesPath/asr 与 .build-tools/asr 只作为「运行组件」（jizura-asr.exe / ffmpeg.exe）
+ *       的来源，不再作为默认模型目录，避免安装目录里的残留/测试模型掩盖外置模型状态。
+ */
 function modelRoots() {
   const out = [];
   const custom = readCustomModelDir();
   if (custom) out.push(path.resolve(custom));
   out.push(defaultExternalModelDir());
-  if (process.env.JIZURA_ASR_DIR) out.push(path.resolve(process.env.JIZURA_ASR_DIR));
-  if (process.resourcesPath) out.push(path.join(process.resourcesPath, 'asr'));
-  out.push(path.join(__dirname, '..', '.build-tools', 'asr'));
-  out.push(path.join(__dirname, '..', 'asr'));
+  if (process.env.JIZURA_MODEL_DIR) out.push(path.resolve(process.env.JIZURA_MODEL_DIR));
+  else if (process.env.JIZURA_ASR_DIR) out.push(path.resolve(process.env.JIZURA_ASR_DIR));
   return out;
 }
-function hasModelFilesIn(dir) {
-  if (!dir || !fs.existsSync(dir)) return false;
-  return fs.existsSync(path.join(dir, 'sensevoice', 'model.int8.onnx')) || fs.existsSync(path.join(dir, 'whisper', 'large-v3-encoder.int8.onnx'));
-}
-function findModelDir() {
-  const rootsM = modelRoots();
-  for (const d of rootsM) if (hasModelFilesIn(d)) return d;
-  // 兼容用户把模型包解压成了嵌套一层 asr-models 子目录
-  for (const d of rootsM) {
-    if (d && fs.existsSync(path.join(d, 'asr-models')) && hasModelFilesIn(path.join(d, 'asr-models'))) return path.join(d, 'asr-models');
-  }
-  return defaultExternalModelDir();
-}
+
+/* 运行组件目录：只放 jizura-asr.exe / ffmpeg.exe 等可执行组件，不在这里找模型权重。 */
 function roots() {
   const out = [];
   if (process.env.JIZURA_ASR_DIR) out.push(path.resolve(process.env.JIZURA_ASR_DIR));
   if (process.resourcesPath) out.push(path.join(process.resourcesPath, 'asr'));
-  out.push(findModelDir());
   out.push(path.join(__dirname, '..', '.build-tools', 'asr'));
   out.push(path.join(__dirname, '..', 'asr'));
   return out;
 }
 
+function isSenseComplete(dir) {
+  return fs.existsSync(path.join(dir, 'sensevoice', 'model.int8.onnx'))
+    && fs.existsSync(path.join(dir, 'sensevoice', 'tokens.txt'));
+}
+function isWhisperComplete(dir) {
+  const w = path.join(dir, 'whisper');
+  return fs.existsSync(path.join(w, 'large-v3-encoder.int8.onnx'))
+    && fs.existsSync(path.join(w, 'large-v3-decoder.int8.onnx'))
+    && fs.existsSync(path.join(w, 'large-v3-tokens.txt'));
+}
+function probeModelDir(dir) {
+  const d = dir && path.resolve(dir);
+  const sensevoice = !!(d && isSenseComplete(d));
+  const whisper = !!(d && isWhisperComplete(d));
+  const demucs = !!(d && fs.existsSync(path.join(d, 'separate', 'htdemucs.onnx')));
+  const vad = !!(d && fs.existsSync(path.join(d, 'vad', 'silero_vad_v5.onnx')));
+  return { dir: d || '', sensevoice, whisper, demucs, vad, ready: sensevoice || whisper };
+}
+function modelStatusSnapshot() {
+  const activeDir = findModelDir();
+  const active = probeModelDir(activeDir);
+  // 逐个根目录汇总可用模型（例如自定义目录只有 SenseVoice、默认目录有 Whisper 时仍能如实显示）
+  const merged = { sensevoice: false, whisper: false, demucs: false, vad: false };
+  for (const root of modelRoots()) {
+    for (const candidate of [root, path.join(root, 'asr-models')]) {
+      const p = probeModelDir(candidate);
+      merged.sensevoice = merged.sensevoice || p.sensevoice;
+      merged.whisper = merged.whisper || p.whisper;
+      merged.demucs = merged.demucs || p.demucs;
+      merged.vad = merged.vad || p.vad;
+    }
+  }
+  return {
+    ok: true,
+    modelDir: activeDir,
+    defaultModelDir: defaultExternalModelDir(),
+    customModelDir: readCustomModelDir(),
+    sensevoice: merged.sensevoice,
+    whisper: merged.whisper,
+    demucs: merged.demucs,
+    vad: merged.vad,
+    installed: { sensevoice: merged.sensevoice, whisper: merged.whisper, demucs: merged.demucs, vad: merged.vad },
+    activeModelDirStatus: active,
+    anyModelReady: merged.sensevoice || merged.whisper
+  };
+}
+function hasModelFilesIn(dir) {
+  if (!dir || !fs.existsSync(dir)) return false;
+  return isSenseComplete(dir) || isWhisperComplete(dir);
+}
+function findModelDir() {
+  const rootsM = modelRoots();
+  for (const d of rootsM) if (hasModelFilesIn(d)) return path.resolve(d);
+  // 兼容用户把模型包手动解压成了嵌套一层 asr-models 子目录
+  for (const d of rootsM) {
+    const nested = d ? path.join(d, 'asr-models') : '';
+    if (nested && fs.existsSync(nested) && hasModelFilesIn(nested)) return nested;
+  }
+  return defaultExternalModelDir();
+}
+
 function findAsrDir() {
-  /* 显式指定 JIZURA_ASR_DIR 时，只要里面有 ffmpeg 或 exe 就直接采用（便于测试/仅 SenseVoice 目录）。 */
+  /* 显式指定 JIZURA_ASR_DIR 时，只要里面有 ffmpeg 或 exe 就直接采用（仅作运行组件目录）。 */
   if (process.env.JIZURA_ASR_DIR) {
     const d = path.resolve(process.env.JIZURA_ASR_DIR);
     const hasFf = fs.existsSync(path.join(d, 'ffmpeg.exe')) || fs.existsSync(path.join(d, 'ffmpeg'));
@@ -285,13 +342,16 @@ function throwIfCancelled(job) {
 function ensureTools() {
   const runDir = findAsrDir();
   if (!runDir) {
-    throw new Error('未找到本地识别运行组件（jizura-asr.exe / ffmpeg.exe）。请确认程序已完整安装。');
+    throw new Error('未找到本地识别运行组件（jizura-asr.exe / ffmpeg.exe）。请重新安装 JIZURA 主程序（模型与运行组件分开存放，重装不会删除已导入的模型）。');
   }
   const ffmpeg = findExe(runDir, ['ffmpeg.exe', 'ffmpeg']);
   const exe = findExe(runDir, ['jizura-asr.exe', 'jizura-asr']);
-  if (!ffmpeg) throw new Error('未找到 ffmpeg.exe：' + runDir);
+  if (!ffmpeg) throw new Error('运行组件缺少 ffmpeg.exe（请重新安装 JIZURA 主程序）：' + runDir);
+  if (!exe && !detectPython()) {
+    throw new Error('运行组件缺少 jizura-asr.exe 且未找到可用的 Python 回退环境（请重新安装 JIZURA 主程序）：' + runDir);
+  }
   const modelDir = findModelDir();
-  return { dir: runDir, modelDir, ffmpeg, exe, sense: exe };
+  return { dir: runDir, runDir, modelDir, ffmpeg, exe, sense: exe };
 }
 
 function cliSourcePath() {
@@ -720,7 +780,7 @@ function promoteFile(src, dest) {
 function makePlan(payload, tools) {
   const langKey = LANGS[payload.language] ? payload.language : 'auto';
   const threads = Math.max(1, Math.min(16, +(payload.threads || 4)));
-  const mDir = tools.modelDir || tools.dir;
+  const mDir = tools.modelDir || findModelDir();
   const whisperDir = path.join(mDir, 'whisper');
   const demucsModel = path.join(mDir, 'separate', 'htdemucs.onnx');
   const vadModel = path.join(mDir, 'vad', 'silero_vad_v5.onnx');
@@ -733,7 +793,7 @@ function makePlan(payload, tools) {
   let kind;
   if (hasWhisper) kind = 'whisper';
   else if (hasSense) kind = 'sensevoice';
-  else throw new Error('未找到音频识别模型（当前模型目录：' + mDir + '）。请将独立模型包解压到该目录，或在音频识别面板里指定模型目录。');
+  else throw new Error('尚未安装语音模型（安装包不附带模型）。请点击「导入模型包 (.zip)」安装模型，或点「指定模型文件夹」选择已解压的模型目录。');
   const effectiveSeparate = kind === 'whisper' && wantSep && hasDemucs;
   const engine = kind === 'whisper' ? (effectiveSeparate ? 'demucs+whisper' : 'whisper') : 'sensevoice';
   const modelFiles = kind === 'whisper'
@@ -1172,30 +1232,53 @@ async function shutdownWorker() {
 
 function register() {
   ipcMain.handle('jz:asr-status', async () => {
-    const modelRoot = findModelDir();
+    const ms = modelStatusSnapshot();
+    const modelRoot = ms.modelDir;
     const defaultDir = defaultExternalModelDir();
-    const senseDir = path.join(modelRoot, 'sensevoice');
-    const wDir = path.join(modelRoot, 'whisper');
-    const ok = fs.existsSync(path.join(senseDir, 'model.int8.onnx')) && fs.existsSync(path.join(senseDir, 'tokens.txt'));
-    const hasWhisper = fs.existsSync(path.join(wDir, 'large-v3-encoder.int8.onnx'));
-    const hasDemucs = fs.existsSync(path.join(modelRoot, 'separate', 'htdemucs.onnx'));
-    const hasVad = fs.existsSync(path.join(modelRoot, 'vad', 'silero_vad_v5.onnx'));
+    const ok = ms.sensevoice;
+    const hasWhisper = ms.whisper;
+    const hasDemucs = ms.demucs;
+    const hasVad = ms.vad;
     let t = null, runErr = '';
     try { t = ensureTools(); } catch (e) { runErr = (e && e.message) || String(e); }
+    const runDir = t ? t.dir : (findAsrDir() || '');
+    const hasRuntimeExe = !!(runDir && findExe(runDir, ['jizura-asr.exe', 'jizura-asr']));
+    const hasRuntimeFfmpeg = !!(runDir && findExe(runDir, ['ffmpeg.exe', 'ffmpeg']));
     const models = [];
     if (hasWhisper) models.push('whisper-large-v3-int8');
     if (hasDemucs) models.push('demucs-htdemucs');
     if (hasVad) models.push('silero-vad-v5');
     if (ok) models.push('sensevoice-int8');
+    const modelReady = ms.anyModelReady;
+    const runtimeError = !t ? (runErr || '未找到本地识别运行组件（jizura-asr.exe / ffmpeg.exe）') : '';
     return {
-      ok: (ok || hasWhisper) && !!t, modelReady: ok || hasWhisper, runReady: !!t,
-      dir: t ? t.dir : (findAsrDir() || ''), modelDir: modelRoot, defaultModelDir: defaultDir, customModelDir: readCustomModelDir(),
-      error: runErr || (!ok && !hasWhisper ? ('未安装识别模型。请把独立模型包解压到 ' + defaultDir) : ''),
+      ok: modelReady && !!t,
+      modelReady,
+      runReady: !!t,
+      runtime: {
+        ready: !!t, dir: runDir, exe: hasRuntimeExe, ffmpeg: hasRuntimeFfmpeg, error: runtimeError
+      },
+      modelStatus: {
+        sensevoice: ms.sensevoice, whisper: ms.whisper, demucs: ms.demucs, vad: ms.vad,
+        installed: ms.installed, anyModelReady: modelReady, modelDir: modelRoot
+      },
+      dir: runDir, runDir, modelDir: modelRoot, defaultModelDir: defaultDir, customModelDir: readCustomModelDir(),
+      error: !modelReady
+        ? ('尚未安装语音模型（安装包不附带模型），请通过网盘/群下载模型包后点击「导入模型包 (.zip)」，或手动解压到 ' + defaultDir)
+        : runtimeError,
       engine: hasWhisper ? 'whisper' : 'sensevoice',
       models, separate: hasDemucs, vad: hasVad,
       cacheDir: cacheRoot(),
       worker: worker && !worker.exited ? { running: true, pid: worker.pid, kind: worker.spec.kind } : { running: false }
     };
+  });
+  ipcMain.handle('jz:asr-model-status', async () => {
+    const ms = modelStatusSnapshot();
+    const runDir = findAsrDir();
+    const runReady = !!runDir
+      && !!findExe(runDir, ['ffmpeg.exe', 'ffmpeg'])
+      && (!!findExe(runDir, ['jizura-asr.exe', 'jizura-asr']) || !!detectPython());
+    return Object.assign({}, ms, { runReady, runDir: runDir || '' });
   });
   ipcMain.handle('jz:asr-set-model-dir', async (evt, dir) => {
     let chosen = dir;
@@ -1205,13 +1288,13 @@ function register() {
       if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
       chosen = r.filePaths[0];
     }
-    if (path.basename(path.resolve(chosen)) !== 'asr-models' && !hasModelFilesIn(chosen) && hasModelFilesIn(path.join(chosen, 'asr-models'))) chosen = path.join(chosen, 'asr-models');
+    if (!hasModelFilesIn(chosen) && hasModelFilesIn(path.join(chosen, 'asr-models'))) chosen = path.join(chosen, 'asr-models');
     writeCustomModelDir(chosen);
-    shutdownWorker();
-    return { ok: true, modelDir: findModelDir() };
+    await shutdownWorker();
+    return Object.assign({ ok: true }, modelStatusSnapshot());
   });
   ipcMain.handle('jz:asr-open-model-dir', async () => {
-    const d = findModelDir();
+    const d = defaultExternalModelDir();
     try { fs.mkdirSync(d, { recursive: true }); } catch (e) {}
     try { await shell.openPath(d); return { ok: true, dir: d }; } catch (e) { return { ok: false, error: String(e) }; }
   });
@@ -1219,23 +1302,63 @@ function register() {
     let zf = zipPath;
     if (!zf) {
       const win = BrowserWindow.fromWebContents(evt.sender);
-      const r = await dialog.showOpenDialog(win, { title: '选择独立模型包 (.zip)', properties: ['openFile'], filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }] });
+      const r = await dialog.showOpenDialog(win, { title: '导入独立模型包 (.zip)', properties: ['openFile'], filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }] });
       if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
       zf = r.filePaths[0];
     }
     const target = defaultExternalModelDir();
-    try { fs.mkdirSync(target, { recursive: true }); } catch (e) {}
+    const sender = evt && evt.sender;
+    const onProgress = (p) => {
+      try {
+        if (sender && !sender.isDestroyed()) {
+          sender.send('jz:asr-progress', { percent: p.percent, stage: p.stage || '导入模型', detail: '', kind: 'model-import' });
+        }
+      } catch (_e) { /* 窗口关闭时忽略 */ }
+    };
     try {
-      const { execFileSync } = require('node:child_process');
-      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -LiteralPath ${JSON.stringify(zf)} -DestinationPath ${JSON.stringify(target)} -Force`], { timeout: 600000, windowsHide: true });
-      const nested = path.join(target, 'asr-models');
-      if (fs.existsSync(path.join(nested, 'sensevoice')) && !fs.existsSync(path.join(target, 'sensevoice'))) {
-        for (const sub of fs.readdirSync(nested)) fs.renameSync(path.join(nested, sub), path.join(target, sub));
-      }
-      shutdownWorker();
-      return { ok: true, modelDir: findModelDir() };
+      const res = await installModelZip(zf, target, { onProgress });
+      await shutdownWorker(); // 让常驻 worker 下次识别时热加载新模型
+      const ms = modelStatusSnapshot();
+      const result = Object.assign({}, res, ms, { ok: true, modelDir: res.modelDir, installed: res.installed, installedTypes: ms.installed });
+      try {
+        if (sender && !sender.isDestroyed()) sender.send('jz:asr-model-changed', result);
+      } catch (_e) { /* ignore */ }
+      return result;
     } catch (e) {
-      return { ok: false, error: '模型包解压失败：' + ((e && e.message) || String(e)) };
+      return { ok: false, error: (e && e.message) || '模型包导入失败' };
+    }
+  });
+  ipcMain.handle('jz:asr-import-model-folder', async (evt, folderPath) => {
+    let src = folderPath;
+    if (!src) {
+      const win = BrowserWindow.fromWebContents(evt.sender);
+      const r = await dialog.showOpenDialog(win, {
+        title: '选择已解压的模型文件夹（包含 sensevoice / whisper 文件夹）',
+        properties: ['openDirectory']
+      });
+      if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+      src = r.filePaths[0];
+    }
+    const target = defaultExternalModelDir();
+    const sender = evt && evt.sender;
+    const onProgress = (p) => {
+      try {
+        if (sender && !sender.isDestroyed()) {
+          sender.send('jz:asr-progress', { percent: p.percent, stage: p.stage || '导入模型文件夹', detail: '', kind: 'model-import' });
+        }
+      } catch (_e) { /* 窗口关闭时忽略 */ }
+    };
+    try {
+      const res = await installModelFolder(src, target, { onProgress });
+      await shutdownWorker();
+      const ms = modelStatusSnapshot();
+      const result = Object.assign({}, res, ms, { ok: true, modelDir: target, installed: res.installed, installedTypes: ms.installed });
+      try {
+        if (sender && !sender.isDestroyed()) sender.send('jz:asr-model-changed', result);
+      } catch (_e) { /* ignore */ }
+      return result;
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || '模型文件夹导入失败' };
     }
   });
   ipcMain.handle('jz:asr-pick-audio', async (evt) => {
